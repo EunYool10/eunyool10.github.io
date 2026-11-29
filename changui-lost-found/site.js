@@ -28,6 +28,8 @@
   // 첫 화면의 '다른 기기' 링크: 그 기기 탭을 열고 설치로 이동
   document.querySelectorAll('.other a[data-os]').forEach(function (a) {
     a.addEventListener('click', function () { select(a.dataset.os); });
+    // 지금 보고 있는 기기는 첫 화면 버튼이 이미 맡으므로 '다른 기기'에서 뺀다
+    if (a.dataset.os === os) a.hidden = true;
   });
 
   // 첫 화면: 이 기기에서 바로 할 일
