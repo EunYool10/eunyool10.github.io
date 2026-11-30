@@ -9,17 +9,18 @@ import {
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager, memoryLocalCache,
   collection, doc, query, orderBy, limit, limitToLast, where, onSnapshot, getDoc, getDocs, setDoc, updateDoc, deleteDoc, getCountFromServer,
-  writeBatch, serverTimestamp, arrayUnion, arrayRemove, addDoc, increment, runTransaction,
+  writeBatch, serverTimestamp, arrayUnion, arrayRemove, addDoc, increment, runTransaction, Timestamp,
 } from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js';
 
-const VERSION = '2.0.11';
+const VERSION = '2.1.0';
 // 관리자 계정(인증된 이메일)의 해시. 실제 권한은 서버 규칙이 확인하고, 여기서는 관리자 메뉴를 보일지만 정합니다.
 const ADMIN_HASHES = ['45f11a86004acc099565e8f3462b54ead74a417eeaeb31146d917a5d6f2c4be6'];
 const BANNED_TEXT = '운영자가 이 계정의 이용을 제한했어요. 글을 올리거나 채팅할 수 없어요.';
 const ITEM_LIMIT = 150;
 const CATEGORIES = ['학용품', '전자기기', '의류', '가방', '지갑·카드', '액세서리', '도서·교재', '체육용품', '기타'];
 const STORAGES = ['교무실', '담임 선생님', '행정실', '학생부', '직접 보관 중'];
-const REASONS = ['욕설·비하', '거짓 정보·사기', '개인정보를 물어봄', '광고·도배', '기타'];
+const REASONS = ['욕설·비하', '거짓 정보·사기', '개인정보를 물어봄', '광고·도배', '성적·불쾌한 사진', '기타'];
+const PHOTO_REASON = '성적·불쾌한 사진';
 const HOMEPAGE = 'https://cem-h.goegm.kr/cem-h/main.do';
 const MAX_PHOTO = 700000, MAX_THUMB = 30000, MAX_CHAT_PHOTO = 600000;
 
@@ -35,7 +36,7 @@ try {
 }
 
 // ---------- 상태 ----------
-const S = { uid: null, items: [], itemsLoaded: false, chats: [], problem: null, unsubItems: null, unsubChats: null, admin: false, adminChecked: false, banned: '', unsubBan: null, limits: {}, unsubLimits: null, notice: null, unsubNotice: null };
+const S = { uid: null, items: [], itemsLoaded: false, chats: [], problem: null, unsubItems: null, unsubChats: null, admin: false, adminChecked: false, ban: null, unsubBan: null, banTimer: 0, warns: [], unsubSanc: null, limits: {}, unsubLimits: null, notice: null, unsubNotice: null };
 const listState = { lost: { cat: '', resolved: false, q: '', search: false }, found: { cat: '', resolved: false, q: '', search: false } };
 let current = null; // 지금 화면 { refresh(), cleanup(), dirty() }
 const stack = [];
@@ -52,6 +53,18 @@ const normName = (n) => String(n || '').toLowerCase().replace(/[\s\d._~!@#*·-]/
 const isReservedName = (n) => RESERVED_NAME_RE.test(normName(n));
 const isBadName = (n) => BAD_NAME_RE.test(normName(n));
 const BAD_NAME_MSG = '욕설이나 성적인 말이 들어간 이름은 쓸 수 없어요.';
+// 메시지와 글에 쓸 수 없는 말 (서버 규칙 hasBadWord와 같은 목록). 숫자·기호를 끼워도 찾고, 띄어쓰기는 그대로 둬서
+// '보지 마', '새끼손가락', '시발점' 같은 멀쩡한 말은 걸리지 않아요.
+const BAD_WORD_RE = /씨발|씨빨|씨팔|시팔|시발[^점]|ㅅㅂ|ㅆㅂ|병신|븅신|빙신|ㅂㅅ|ㅄ|개새끼|개새기|개색기|개색끼|새끼[^손발줄]|색끼|좆|존나|ㅈㄴ|지랄|ㅈㄹ|미친놈|미친년|또라이|엿먹어|염병|등신|썅|개같|느금마|니애미|fuck|shit|bitch|섹스|쎅스|섹쓰|쎅쓰|야동|질싸|강간|성폭행|몸캠|꼬추|젖꼭지|porn|pussy/;
+/** 쓸 수 없는 말이 있으면 그 말을, 없으면 ''를 돌려줍니다. */
+function badWordIn(...texts) {
+  for (const t of texts) {
+    const m = BAD_WORD_RE.exec(String(t || '').toLowerCase().replace(/[\d._~!@#%&*+=,?\/|:;·ㆍ-]/g, '').replace(/\s+/g, ' ') + ' ');
+    if (m) return /^(시발|새끼)/.test(m[0]) ? m[0].slice(0, 2) : m[0]; // '시발', '새끼' 뒤에 붙은 한 글자는 빼고 보여 줌
+  }
+  return '';
+}
+const badWordMsg = (w, what = '보낼') => `'${w}' 같은 욕설이나 성적인 말은 ${what} 수 없어요. 고쳐서 다시 ${what === '보낼' ? '보내' : '올려'} 주세요.`;
 const RESERVED_NAME_MSG = "'관리자', '운영자', 'STAFF'처럼 운영진으로 보일 수 있는 이름은 쓸 수 없어요.";
 function nickname() {
   let n = store.get('lf_nick');
@@ -141,12 +154,16 @@ function dialog({ title = '', text = '', body = '', actions = [['ok', '확인', 
   });
 }
 
-function showPhoto(url) {
+/** 사진을 크게 보여 줍니다. action({ label, run })이 있으면 아래에 버튼을 붙입니다. (받은 사진의 '사진 신고') */
+function showPhoto(url, action) {
   if (!url) return;
   const v = document.createElement('div');
   v.className = 'viewer';
-  v.innerHTML = `<img src="${url}" alt="사진, 누르면 닫혀요">`;
-  v.addEventListener('click', () => v.remove());
+  v.innerHTML = `<img src="${url}" alt="사진, 누르면 닫혀요">${action ? `<button type="button" class="viewer-act">${esc(action.label)}</button>` : ''}`;
+  v.addEventListener('click', (e) => {
+    v.remove();
+    if (action && e.target.closest('.viewer-act')) action.run();
+  });
   document.body.appendChild(v);
 }
 
@@ -199,7 +216,7 @@ function chatFrom(d) {
     itemThumb: x.itemThumb || '', ownerUid: x.ownerUid || '', ownerName: x.ownerName || '', guestUid: x.guestUid || '',
     guestName: x.guestName || '', lastText: x.lastText || '', lastSender: x.lastSender || '', lastAt: ms(x.lastAt),
     ownerReadAt: ms(x.ownerReadAt), guestReadAt: ms(x.guestReadAt), blockedBy: x.blockedBy || '',
-    leftBy: Array.isArray(x.leftBy) ? x.leftBy : [],
+    leftBy: Array.isArray(x.leftBy) ? x.leftBy : [], ownerSent: x.ownerSent === true, guestSent: x.guestSent === true,
   };
 }
 const isLost = (r) => r.kind === 'lost';
@@ -211,6 +228,9 @@ const isOwnerOf = (c) => c.ownerUid === S.uid;
 const otherName = (c) => (isOwnerOf(c) ? c.guestName : c.ownerName);
 const otherUid = (c) => (isOwnerOf(c) ? c.guestUid : c.ownerUid);
 const myReadField = (c) => (isOwnerOf(c) ? 'ownerReadAt' : 'guestReadAt');
+// 이 대화에서 메시지를 보낸 적이 있는지 (상대가 보낸 대화에서만 사진을 보낼 수 있어요)
+const mySentField = (c) => (isOwnerOf(c) ? 'ownerSent' : 'guestSent');
+const otherSent = (c) => (isOwnerOf(c) ? c.guestSent : c.ownerSent);
 const isUnread = (c) => c.lastSender && c.lastSender !== S.uid && c.lastAt > (isOwnerOf(c) ? c.ownerReadAt : c.guestReadAt);
 const myRole = (c) => (isOwnerOf(c) ? (c.itemKind === 'lost' ? '잃어버린 사람' : '주운 사람') : (c.itemKind === 'lost' ? '주운 사람' : '주인'));
 const findItem = (id) => S.items.find((r) => r.id === id) || null;
@@ -239,10 +259,13 @@ const authReady = new Promise((r) => { authReadyResolve = r; });
 function stopUserListeners() {
   if (S.unsubChats) { S.unsubChats(); S.unsubChats = null; }
   if (S.unsubBan) { S.unsubBan(); S.unsubBan = null; }
+  if (S.unsubSanc) { S.unsubSanc(); S.unsubSanc = null; }
   if (S.unsubLimits) { S.unsubLimits(); S.unsubLimits = null; }
   S.limits = {};
   S.chats = [];
-  S.banned = '';
+  S.ban = null;
+  S.warns = [];
+  clearTimeout(S.banTimer);
 }
 // 저장된 계정 없이 처음 들어온 사람이면 로그인 창을 한 번 보여 줍니다. (이미 쓰던 사람은 건너뜀)
 let firstAuth = true, firstVisit = false;
@@ -295,9 +318,22 @@ function startListeners() {
   }
   if (!S.unsubBan) {
     S.unsubBan = onSnapshot(doc(db, 'bans', S.uid), (d) => {
-      S.banned = d.exists() ? (d.data().reason || '운영 정책 위반') : '';
+      const x = d.exists() ? d.data() : null;
+      S.ban = x ? { reason: x.reason || '운영 정책 위반', until: x.until && typeof x.until.toMillis === 'function' ? x.until.toMillis() : 0 } : null;
+      // 기간이 끝나면 화면을 다시 그려 제한 안내를 없앱니다.
+      clearTimeout(S.banTimer);
+      const left = S.ban && S.ban.until ? S.ban.until - Date.now() : 0;
+      if (left > 0 && left < 2 ** 31 - 1) S.banTimer = setTimeout(refresh, left + 1000);
       refresh();
     }, () => { S.unsubBan = null; });
+  }
+  if (!S.unsubSanc) {
+    S.unsubSanc = onSnapshot(doc(db, 'sanctions', S.uid), (d) => {
+      const log = d.exists() && Array.isArray(d.data().log) ? d.data().log : [];
+      S.warns = log.filter((x) => x && x.kind === 'warn');
+      showNewWarning();
+      refresh();
+    }, () => { S.unsubSanc = null; });
   }
   if (!S.unsubLimits) {
     S.unsubLimits = onSnapshot(doc(db, 'limits', S.uid), (d) => {
@@ -366,11 +402,39 @@ onIdTokenChanged(auth, async (user) => {
   } catch { admin = false; }
   if (admin !== S.admin || !S.adminChecked) { S.admin = admin; S.adminChecked = true; refresh(); }
 });
+/** 지금 이용이 제한되어 있으면 사유를, 아니면 ''를 돌려줍니다. (기간이 끝난 제한은 없는 것으로 봄) */
+const bannedNow = () => (S.ban && (!S.ban.until || Date.now() < S.ban.until) ? S.ban.reason : '');
+const whenText = (t) => `${briefMs(t)} ${clock(t)}`;
+/** 제한 안내 문장. 기간이 있으면 언제까지인지 알려 줍니다. */
+const bannedText = () => (S.ban && S.ban.until
+  ? `운영자가 이 계정의 이용을 ${whenText(S.ban.until)}까지 제한했어요. 그때까지 글을 올리거나 채팅할 수 없어요.`
+  : BANNED_TEXT);
 /** 이용이 제한된 계정이면 알리고 true를 돌려줍니다. */
 function blockedByBan() {
-  if (!S.banned) return false;
-  toast(BANNED_TEXT);
+  if (!bannedNow()) return false;
+  toast(bannedText());
   return true;
+}
+/** 운영자가 새로 보낸 경고가 있으면 한 번 보여 줍니다. */
+function showNewWarning() {
+  const key = 'lf_warn_seen_' + S.uid;
+  const seen = Number(store.get(key) || 0);
+  const w = S.warns.filter((x) => Number(x.at) > seen).pop();
+  if (!w) return;
+  store.set(key, String(w.at));
+  dialog({
+    title: '운영자 경고를 받았어요',
+    body: `<p>사유: ${esc(w.reason || '운영 정책 위반')}</p><p>같은 일이 되풀이되면 글쓰기와 채팅이 1일, 7일 또는 계속 제한될 수 있어요. 자세한 기준은 '이용 방법' › '운영 정책'에서 볼 수 있어요.</p>`,
+  });
+}
+/** 사진 메시지를 보낼 수 있는 계정인지 (Google·카카오·인증을 마친 이메일 계정만) */
+async function canSendPhoto() {
+  const u = auth.currentUser;
+  if (!u || u.isAnonymous) return false;
+  if (u.emailVerified || googleEmail() || !providerOf('password')) return true;
+  // 다른 곳에서 인증 메일의 링크를 눌렀을 수 있어 한 번 새로 확인합니다.
+  try { await reload(u); if (u.emailVerified) { await u.getIdToken(true); return true; } } catch { /* 아래에서 안내 */ }
+  return false;
 }
 
 const fail = (msg) => () => toast(msg);
@@ -511,13 +575,18 @@ function preview(type, text) {
 /** 메시지를 보냅니다. 한도에 걸리면 알리고 false를 돌려줍니다. */
 function send(c, type, text, image) {
   const photo = type === 'image';
+  const bad = photo ? '' : badWordIn(text);
+  if (bad) { toast(badWordMsg(bad)); return false; }
   let lim;
   try { lim = limitUpdate(photo ? ['msg', 'pic'] : ['msg']); } catch (e) { toast(limitMsg(e, '메시지를 보내지 못했어요.')); return false; }
   const ref = doc(db, 'chats', c.id);
   const msgRef = doc(collection(ref, 'messages'));
   const writeMsg = (w) => {
     w.set(msgRef, { sender: S.uid, type, text, image, at: serverTimestamp() });
-    w.update(ref, { lastText: preview(type, text), lastSender: S.uid, lastAt: serverTimestamp(), [myReadField(c)]: serverTimestamp() });
+    const chatUpdate = { lastText: preview(type, text), lastSender: S.uid, lastAt: serverTimestamp(), [myReadField(c)]: serverTimestamp() };
+    // 내가 메시지를 보냈다고 표시하면 상대도 이 대화에서 사진을 보낼 수 있어요. (자동 안내는 빼고)
+    if (type !== 'notice') chatUpdate[mySentField(c)] = true;
+    w.update(ref, chatUpdate);
   };
   if (photo) {
     commitWithPhoto(lim, writeMsg).then(() => notify('/notify/message', { chatId: c.id })).catch((e) => toast(limitMsg(e, '사진을 보내지 못했어요.')));
@@ -529,14 +598,17 @@ function send(c, type, text, image) {
   batch.commit().then(() => notify('/notify/message', { chatId: c.id })).catch(fail('메시지를 보내지 못했어요.'));
   return true;
 }
-/** 신고합니다. 한도에 걸리면 알리고 false를 돌려줍니다. */
-function report(targetUid, itemId, chatId, reason) {
+/** 신고합니다. 한도에 걸리면 알리고 false를 돌려줍니다. hidePhoto: 받은 사진을 신고하며 바로 가릴 메시지 id */
+function report(targetUid, itemId, chatId, reason, hidePhoto = '') {
   let lim;
   try { lim = limitUpdate(['rep']); } catch (e) { toast(limitMsg(e, '신고를 보내지 못했어요.')); return false; }
   const batch = writeBatch(db);
-  batch.set(doc(collection(db, 'abuseReports')), { reporterUid: S.uid, targetUid, itemId, chatId, reason, detail: '', at: serverTimestamp() });
+  const repRef = doc(collection(db, 'abuseReports'));
+  batch.set(repRef, { reporterUid: S.uid, targetUid, itemId, chatId, reason, detail: hidePhoto ? '사진 신고: ' + hidePhoto : '', at: serverTimestamp() });
+  if (hidePhoto) batch.update(doc(db, 'chats', chatId, 'messages', hidePhoto), { hidden: true, hiddenBy: S.uid, hiddenAt: serverTimestamp() });
   batch.set(limitsRef(), lim, { merge: true });
-  batch.commit().catch(fail('신고를 보내지 못했어요.'));
+  // 대화 신고면 서버가 여러 명의 신고가 쌓였는지 확인합니다. (3명이 넘으면 24시간 자동 제한)
+  batch.commit().then(() => { if (chatId) notify('/report/check', { reportId: repRef.id }); }).catch(fail('신고를 보내지 못했어요.'));
   // 관리자 페이지에서 '신고됨'으로 보이게 표시합니다. (이미 표시된 대화면 서버가 거절하지만 괜찮습니다.)
   if (chatId) setDoc(doc(db, 'reportedChats', chatId), { at: serverTimestamp() }).catch(() => {});
   return true;
@@ -1048,6 +1120,9 @@ function formView(kindArg, editId) {
     if (!S.uid) return toast('서버에 연결하는 중이에요. 잠시 뒤 다시 눌러 주세요.');
     const isNew = !editing;
     if (isNew && blockedByBan()) return;
+    const bad = badWordIn(...[name, f('place').value, storage, f('detail').value]
+      .filter((t, i) => isNew || t.trim() !== [editing.name, editing.place, editing.storage, editing.detail][i]));
+    if (bad) return toast(badWordMsg(bad, '올릴'));
     const r = isNew ? { id: doc(collection(db, 'items')).id, kind, ownerName: nickname(), status: 'open', resolvedAt: 0, thumb: '', hasPhoto: false } : { ...editing };
     r.name = name; r.category = cat; r.place = f('place').value.trim();
     r.date = f('date').value || (editing && !parseIso(editing.date) ? editing.date : '');
@@ -1084,11 +1159,16 @@ function chatsView() {
 
 // ---------- 채팅방 ----------
 /** 메시지 말풍선. 운영자가 가린 메시지에는 아래에 작은 표시를 붙입니다. */
-function messageBody(m) {
+function messageBody(m, admin = false) {
   let body;
+  if (m.type === 'image' && m.hidden && !m.masked && !admin) {
+    // 받은 사람이 신고해서 가린 사진: 두 사람 모두에게 가려져 보여요. (운영자만 원래 사진을 봄)
+    return `<div class="masked"><div class="bubble muted-bubble">신고되어 가려진 사진이에요</div><small>운영자가 확인하고 있어요</small></div>`;
+  }
   if (m.type === 'image' && !m.masked) {
     const url = photoUrl('m' + m.id, m.image);
-    body = url ? `<img src="${url}" alt="보낸 사진" data-photo="${url}">` : '';
+    body = url ? `<img src="${url}" alt="보낸 사진" data-photo="${url}" data-mid="${esc(m.id)}">` : '';
+    if (admin && m.hidden) return `<div class="masked">${body}<small><span class="tag-red">신고로 가려짐</span> · <button type="button" class="text-btn" data-unhide="${esc(m.id)}" style="height:auto;padding:0;font-size:11px">다시 보이게</button></small></div>`;
   } else if (m.type === 'meet') {
     const [where, when] = m.text.split('\n');
     body = `<div class="bubble"><span class="meet-label">약속</span>장소  ${esc(where)}\n시간  ${esc(when || '')}</div>`;
@@ -1119,7 +1199,7 @@ function chatView(id) {
   function listenMessages() { unsubMsgs = onSnapshot(query(collection(chatRef, 'messages'), orderBy('at', 'asc'), limitToLast(300)), (snap) => {
     messages = snap.docs.map((d) => {
       const x = d.data({ serverTimestamps: 'estimate' });
-      return { id: d.id, sender: x.sender || '', type: x.type || 'text', text: x.text || '', image: x.image || '', at: ms(x.at), masked: x.masked === true, pending: d.metadata.hasPendingWrites };
+      return { id: d.id, sender: x.sender || '', type: x.type || 'text', text: x.text || '', image: x.image || '', at: ms(x.at), masked: x.masked === true, hidden: x.hidden === true, pending: d.metadata.hasPendingWrites };
     });
     renderMessages();
     if (drawerOpen) renderDrawer();
@@ -1136,7 +1216,7 @@ function chatView(id) {
 
   function closedReason() {
     if (!chat) return null;
-    if (S.banned) return BANNED_TEXT;
+    if (bannedNow()) return bannedText();
     if (chat.blockedBy === S.uid) return '내가 차단한 대화예요. 메뉴에서 차단을 풀 수 있어요.';
     if (chat.blockedBy) return '상대가 대화를 차단했어요.';
     if (chat.leftBy.includes(otherUid(chat))) return '상대가 대화방을 나갔어요.';
@@ -1180,7 +1260,27 @@ function chatView(id) {
     msgs.innerHTML = messages.length ? html : html + '<div class="notice" style="padding-top:40px">첫 메시지를 보내 보세요. 만날 장소와 시간은 메뉴의 \'약속 잡기\'로 정할 수 있어요.</div>';
     if (nearBottom || messages.length && messages[messages.length - 1].sender === S.uid) msgs.scrollTop = msgs.scrollHeight;
   }
-  msgs.addEventListener('click', (e) => { const img = e.target.closest('img[data-photo]'); if (img) showPhoto(img.dataset.photo); });
+  /** 사진을 크게 보여 줍니다. 상대가 보낸 사진이면 아래에 '사진 신고' 버튼이 붙어요. */
+  function openPhoto(img) {
+    const m = messages.find((x) => x.id === img.dataset.mid);
+    const theirs = m && m.sender !== S.uid && !m.hidden && !m.pending;
+    showPhoto(img.dataset.photo, theirs ? { label: '이 사진 신고하기', run: () => reportPhoto(m) } : null);
+  }
+  msgs.addEventListener('click', (e) => { const img = e.target.closest('img[data-photo]'); if (img) openPhoto(img); });
+
+  /** 받은 사진을 신고하면 두 사람 화면에서 바로 가려지고 운영자가 확인해요. */
+  async function reportPhoto(m) {
+    if (!chat) return;
+    const k = await dialog({
+      title: '이 사진을 신고할까요?',
+      text: '신고하면 이 사진이 바로 가려져서 나와 상대 모두 볼 수 없게 되고, 운영자가 확인해요. 사진이 가려진 것은 상대 화면에도 보여요.',
+      actions: [['cancel', '취소', 'muted'], ['ok', '신고하고 가리기', 'danger']],
+    });
+    if (k !== 'ok' || !report(otherUid(chat), chat.itemId, chat.id, PHOTO_REASON, m.id)) return;
+    if (chat.blockedBy) return toast('신고했어요. 사진을 가렸어요.');
+    const k2 = await dialog({ title: '사진을 가렸어요', text: '운영자가 확인할게요. 이 사람과 더 대화하지 않으려면 차단할 수 있어요.', actions: [['cancel', '닫기', 'muted'], ['block', '차단하기', 'danger']] });
+    if (k2 === 'block') updateDoc(chatRef, { blockedBy: S.uid }).catch(fail('바꾸지 못했어요.'));
+  }
 
   function sendText() {
     const text = input.value.trim();
@@ -1197,6 +1297,23 @@ function chatView(id) {
   input.addEventListener('input', () => { input.style.height = ''; input.style.height = Math.min(120, input.scrollHeight) + 'px'; });
   $('#btn-photo').onclick = async () => {
     if (!chat || closedReason()) return;
+    if (!(await canSendPhoto())) {
+      const unverified = !!providerOf('password') && !auth.currentUser.emailVerified;
+      const k = await dialog({
+        title: '사진은 로그인하면 보낼 수 있어요',
+        text: unverified ? "이메일 인증을 마치면 사진을 보낼 수 있어요. 메일함에서 '이메일을 인증하세요' 메일의 링크를 눌러 주세요."
+          : '이상한 사진을 막기 위해 채팅 사진은 Google, 카카오 또는 인증을 마친 이메일 계정만 보낼 수 있어요. 글자 메시지는 그대로 보낼 수 있어요.',
+        actions: unverified ? [['ok', '확인']] : [['cancel', '닫기', 'muted'], ['login', '로그인']],
+      });
+      if (k === 'login') openLogin('login');
+      return;
+    }
+    if (!otherSent(chat)) {
+      return dialog({
+        title: '상대가 답장하면 사진을 보낼 수 있어요',
+        text: '모르는 사람이 갑자기 사진을 보내는 걸 막기 위해, 상대가 이 대화에서 메시지를 한 번 보낸 뒤부터 사진을 보낼 수 있어요. 먼저 글자로 물어봐 주세요.',
+      });
+    }
     const file = await pickFile();
     if (!file) return;
     toast('사진을 보내는 중이에요.');
@@ -1224,7 +1341,7 @@ function chatView(id) {
     setTimeout(() => { if (!drawerOpen) { s.hidden = true; d.hidden = true; } }, 230);
   }
   $('#scrim').onclick = closeDrawer;
-  const photos = () => messages.filter((m) => m.type === 'image' && isB64(m.image));
+  const photos = () => messages.filter((m) => m.type === 'image' && isB64(m.image) && !m.hidden);
   function renderDrawer() {
     const item = findItem(chat.itemId);
     const owner = item && item.ownerUid === S.uid;
@@ -1236,7 +1353,7 @@ function chatView(id) {
     $('#drawer').innerHTML = `<h3>채팅방 메뉴</h3>
       <a class="ditem" href="#/item/${safeId(chat.itemId)}">${thumbHtml(item ? item.id + item.updatedAt : 'chat' + chat.itemId, item ? item.thumb : chat.itemThumb)}<div style="flex:1;min-width:0"><b>${esc(chat.itemName)}</b><small>${esc(sub)}</small></div>${icon('chev', 'chev')}</a>
       <div class="ph-h"><span>사진 ${ps.length}</span>${ps.length > 6 ? '<button class="text-btn" data-a="all">모두 보기</button>' : ''}</div>
-      ${recent.length ? `<div class="grid">${recent.map((m) => { const u = photoUrl('m' + m.id, m.image); return `<img src="${u}" alt="" data-photo="${u}">`; }).join('')}</div>` : '<p class="caption" style="padding:6px 20px 14px;margin:0">주고받은 사진이 여기에 모여요.</p>'}
+      ${recent.length ? `<div class="grid">${recent.map((m) => { const u = photoUrl('m' + m.id, m.image); return `<img src="${u}" alt="" data-photo="${u}" data-mid="${esc(m.id)}">`; }).join('')}</div>` : '<p class="caption" style="padding:6px 20px 14px;margin:0">주고받은 사진이 여기에 모여요.</p>'}
       <div class="sep"></div>
       ${closed ? '' : '<button class="act" data-a="meet">약속 잡기</button>'}
       ${owner ? `<button class="act" data-a="resolve">${item.status === 'resolved' ? (isLost(item) ? '다시 찾는 중으로 바꾸기' : '다시 보관 중으로 바꾸기') : (isLost(item) ? '물건을 찾았어요' : '주인에게 돌려줬어요')}</button>` : ''}
@@ -1248,7 +1365,7 @@ function chatView(id) {
   }
   $('#drawer').addEventListener('click', async (e) => {
     const img = e.target.closest('img[data-photo]');
-    if (img) return showPhoto(img.dataset.photo);
+    if (img) return openPhoto(img);
     const a = e.target.closest('[data-a]')?.dataset.a;
     if (!a) return;
     const item = findItem(chat.itemId);
@@ -1284,11 +1401,11 @@ function chatView(id) {
     v.style.placeItems = 'stretch';
     v.style.padding = '0';
     v.innerHTML = `<div style="background:var(--surface);display:flex;flex-direction:column;height:100%"><header class="appbar" style="position:relative"><div class="left"><button class="icon-btn" aria-label="닫기" data-close>${icon('back')}</button></div><h1>사진 ${ps.length}장</h1></header>
-      <div class="grid" style="overflow-y:auto;padding:4px">${ps.map((m) => { const u = photoUrl('m' + m.id, m.image); return `<img src="${u}" alt="" data-photo="${u}">`; }).join('')}</div></div>`;
+      <div class="grid" style="overflow-y:auto;padding:4px">${ps.map((m) => { const u = photoUrl('m' + m.id, m.image); return `<img src="${u}" alt="" data-photo="${u}" data-mid="${esc(m.id)}">`; }).join('')}</div></div>`;
     v.addEventListener('click', (e) => {
       if (e.target.closest('[data-close]')) return v.remove();
       const img = e.target.closest('img[data-photo]');
-      if (img) showPhoto(img.dataset.photo);
+      if (img) openPhoto(img);
     });
     document.body.appendChild(v);
   }
@@ -1473,7 +1590,7 @@ const EYE_OFF_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12,7
 const CLOSE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19,6.41L17.59,5 12,10.59 6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 12,13.41 17.59,19 19,17.59 13.41,12z"/></svg>';
 
 // ---------- 약관 ----------
-const LEGAL_VERSION = '2026-12-04';
+const LEGAL_VERSION = '2026-11-30';
 const LEGAL = { terms: '이용약관', privacy: '개인정보 처리방침', policy: '운영 정책' };
 const legalCache = {};
 async function legalText(kind) {
@@ -1766,7 +1883,12 @@ function meView() {
           : "메일함에서 '이메일을 인증하세요' 메일의 링크를 눌러 인증을 마쳐 주세요. 인증해야 다른 기기에서 이 계정으로 로그인할 수 있어요. 메일이 없으면 스팸함도 확인해 주세요." }
       : (google || kakaoLinked()) ? { value: google || '카카오 계정', color: 'var(--text2)', note: (google ? 'Google' : '카카오') + ' 계정으로 로그인되어 있어요. 다른 휴대폰이나 앱에서 같은 계정으로 로그인하면 글과 대화를 이어서 볼 수 있어요. 다른 사람에게는 이메일이 아니라 닉네임만 보여요.' }
         : { value: '로그인·회원가입', color: 'var(--accent)', note: '로그인 없이 익명 계정으로 쓰고 있어요. 이메일로 가입하거나 Google·카카오로 로그인해 두면 브라우저 기록을 지우거나 다른 기기·앱에서도 지금 글과 대화를 이어서 볼 수 있어요. 가입은 선택이에요.' };
-    view.innerHTML = `<div class="page">${S.banned ? `<div class="ban-note"><b>이용이 제한된 계정이에요</b>글을 올리거나 채팅할 수 없어요. 사유: ${esc(S.banned)}</div>` : ''}
+    // 최근 30일 안에 받은 경고 (제한 중이면 제한 안내만)
+    const warn = S.warns.filter((w) => Date.now() - Number(w.at) < 30 * DAY_MS).pop();
+    const note = bannedNow()
+      ? `<div class="ban-note"><b>이용이 제한된 계정이에요</b>${S.ban.until ? `${esc(whenText(S.ban.until))}까지 ` : ''}글을 올리거나 채팅할 수 없어요. 사유: ${esc(bannedNow())}</div>`
+      : warn ? `<div class="ban-note"><b>운영자 경고를 받았어요</b>${esc(briefMs(Number(warn.at)))} · 사유: ${esc(warn.reason || '운영 정책 위반')}. 같은 일이 되풀이되면 이용이 제한될 수 있어요.</div>` : '';
+    view.innerHTML = `<div class="page">${note}
       <div class="section-h">내 정보</div>
       <div class="section"><button class="row" id="nick"><span class="grow">닉네임</span><span style="color:var(--text2)">${esc(nickname())}</span>${icon('chev', 'chev')}</button>
         <div class="divider"></div>
@@ -1902,7 +2024,8 @@ function adminView() {
   let alive = true;
   setBar({ title: '관리자', back: true });
   let reports = [], bans = [], allChats = [], reported = new Set(), loaded = false, chatsLoaded = false, problem = '', built = false;
-  let unsubR = null, unsubB = null, unsubC = null, unsubRC = null, unsubInq = null;
+  let unsubR = null, unsubB = null, unsubC = null, unsubRC = null, unsubInq = null, unsubS = null;
+  let sanc = new Map(); // uid -> 경고·제한 기록 [{ kind, reason, at, by }]
   let inquiries = [], inqLoaded = false, stats = null, statsLoading = false, oldItems = null, oldLoading = false;
   const items = new Map(); // 목록(최근 150개) 밖의 글: id -> 물건 | null(삭제됨) | 'loading'
   const chats = new Map(); // id -> 대화 | null(볼 수 없음) | 'loading'
@@ -1918,10 +2041,16 @@ function adminView() {
       loaded = true; problem = ''; render();
     }, () => { unsubR = null; problem = '신고 목록을 불러오지 못했어요. 관리자 계정으로 로그인했는지 확인해 주세요.'; render(); });
     unsubB = onSnapshot(collection(db, 'bans'), (snap) => {
-      bans = snap.docs.map((d) => { const x = d.data({ serverTimestamps: 'estimate' }); return { uid: d.id, reason: x.reason || '', at: ms(x.at) }; })
-        .sort((a, b) => b.at - a.at);
+      bans = snap.docs.map((d) => {
+        const x = d.data({ serverTimestamps: 'estimate' });
+        return { uid: d.id, reason: x.reason || '', at: ms(x.at), until: x.until ? ms(x.until) : 0, level: x.level || 'perm', auto: x.by === 'auto' };
+      }).sort((a, b) => b.at - a.at);
       render();
     }, () => { unsubB = null; });
+    unsubS = onSnapshot(collection(db, 'sanctions'), (snap) => {
+      sanc = new Map(snap.docs.map((d) => [d.id, Array.isArray(d.data().log) ? d.data().log : []]));
+      render();
+    }, () => { unsubS = null; });
     // 모든 대화 (최근에 메시지가 오간 순서)
     unsubC = onSnapshot(query(collection(db, 'chats'), orderBy('lastAt', 'desc'), limit(ADMIN_CHAT_LIMIT)), (snap) => {
       allChats = snap.docs.map(chatFrom);
@@ -1943,8 +2072,8 @@ function adminView() {
     }, () => { unsubInq = null; });
   }
   function stop() {
-    for (const u of [unsubR, unsubB, unsubC, unsubRC, unsubInq]) if (u) u();
-    unsubR = unsubB = unsubC = unsubRC = unsubInq = null;
+    for (const u of [unsubR, unsubB, unsubC, unsubRC, unsubInq, unsubS]) if (u) u();
+    unsubR = unsubB = unsubC = unsubRC = unsubInq = unsubS = null;
   }
 
   function itemOf(id) {
@@ -1980,8 +2109,40 @@ function adminView() {
     return '이름 모름';
   }
   const who = (uid) => `${nameOf(uid)} (${uid.slice(0, 6)})`;
-  const banOf = (uid) => bans.find((b) => b.uid === uid);
+  // 기간이 끝난 제한은 문서가 남아 있어도 없는 것으로 봅니다.
+  const activeBans = () => bans.filter((b) => !b.until || b.until > Date.now());
+  const banOf = (uid) => activeBans().find((b) => b.uid === uid);
   const stamp = (t) => `${briefMs(t)} ${clock(t)}`;
+  // 경고·제한 단계. 지난 조치 횟수를 보고 다음 단계를 먼저 골라 둡니다.
+  const LEVELS = [['warn', '경고', '제한 없이 경고만 보내요. 본인 앱에 사유가 떠요.'], ['1d', '1일 제한', '24시간 동안 글쓰기와 채팅을 막아요.'],
+    ['7d', '7일 제한', '7일 동안 글쓰기와 채팅을 막아요.'], ['perm', '계속 제한', '운영자가 풀 때까지 막아요.']];
+  const KIND_LABEL = { warn: '경고', '1d': '1일 제한', '7d': '7일 제한', perm: '계속 제한', auto: '자동 24시간 제한', lift: '제한 풀기' };
+  const logOf = (uid) => sanc.get(uid) || [];
+  function historyText(uid) {
+    const counts = {};
+    for (const x of logOf(uid)) if (x && x.kind !== 'lift') counts[x.kind] = (counts[x.kind] || 0) + 1;
+    const parts = Object.entries(counts).map(([k, n]) => `${KIND_LABEL[k] || k} ${n}번`);
+    return parts.length ? parts.join(' · ') : '없음';
+  }
+  const nextLevel = (uid) => LEVELS[Math.min(logOf(uid).filter((x) => x && ['warn', '1d', '7d', 'perm'].includes(x.kind)).length, 3)][0];
+  /** 경고나 제한을 기록하고(본인에게 보임), 제한이면 bans 문서도 씁니다. */
+  function applySanction(uid, level, reason) {
+    const entry = { kind: level, reason, at: Date.now(), by: S.uid };
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'sanctions', uid), { log: [...logOf(uid).slice(-49), entry], at: serverTimestamp() });
+    if (level !== 'warn') {
+      const ban = { reason, at: serverTimestamp(), by: S.uid, level };
+      if (level !== 'perm') ban.until = Timestamp.fromMillis(Date.now() + (level === '1d' ? 1 : 7) * DAY_MS);
+      batch.set(doc(db, 'bans', uid), ban);
+    }
+    return batch.commit();
+  }
+  function liftBan(uid) {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'bans', uid));
+    batch.set(doc(db, 'sanctions', uid), { log: [...logOf(uid).slice(-49), { kind: 'lift', reason: '', at: Date.now(), by: S.uid }], at: serverTimestamp() });
+    return batch.commit();
+  }
 
   function reportCard(r) {
     const item = itemOf(r.itemId), chat = chatOf(r.chatId);
@@ -1992,24 +2153,27 @@ function adminView() {
       item ? ['item', '글 보기'] : null,
       r.chatId ? ['chat', '대화 보기'] : null,
       item && item.ownerUid === r.targetUid ? ['del', '글 삭제', 'red'] : null,
-      ban ? ['unban', '제한 풀기'] : ['ban', '이용 제한', 'red'],
+      ['ban', '경고·제한', 'red'],
+      ban ? ['unban', '제한 풀기'] : null,
       r.status === 'done' ? ['reopen', '다시 열기'] : ['done', '처리 완료'],
     ].filter(Boolean);
     return `<div class="rep" data-id="${esc(r.id)}">
       <div class="rep-top"><span class="rep-kind">${r.chatId ? '대화 신고' : '글 신고'}</span><span>${stamp(r.at)}</span></div>
       <div class="rep-title">${esc(r.reason)}</div>
       ${line('물건', itemName)}
-      ${line('신고 대상', `${who(r.targetUid)} · 신고 ${count}건${ban ? ' · 이용 제한 중' : ''}`)}
+      ${line('신고 대상', `${who(r.targetUid)} · 신고 ${count}건${ban ? (ban.auto ? ' · 자동 제한 중' : ' · 이용 제한 중') : ''}`)}
+      ${line('지난 조치', historyText(r.targetUid))}
       ${line('내용', r.detail)}
       ${r.status === 'done' && r.handledAt ? line('처리', stamp(r.handledAt)) : ''}
       <div class="rep-acts">${acts.map(([a, label, cls]) => `<button class="text-btn ${cls || ''}" data-a="${a}">${label}</button>`).join('')}</div></div>`;
   }
   function banCard(b) {
     return `<div class="rep" data-uid="${esc(b.uid)}">
-      <div class="rep-top"><span class="rep-kind">이용 제한</span><span>${stamp(b.at)}</span></div>
+      <div class="rep-top"><span class="rep-kind">${b.auto ? '<span class="tag-red">자동 제한</span> · 신고 3명' : KIND_LABEL[b.level] || '이용 제한'}</span><span>${stamp(b.at)}</span></div>
       <div class="rep-title">${esc(who(b.uid))}</div>
-      ${line('사유', b.reason)}${line('받은 신고', reports.filter((x) => x.targetUid === b.uid).length + '건')}
-      <div class="rep-acts"><button class="text-btn" data-a="unban">제한 풀기</button><button class="text-btn red" data-a="delacct">계정 삭제</button></div></div>`;
+      ${line('사유', b.reason)}${line('기간', b.until ? `${stamp(b.until)}까지` : '운영자가 풀 때까지')}
+      ${line('받은 신고', reports.filter((x) => x.targetUid === b.uid).length + '건')}${line('지난 조치', historyText(b.uid))}
+      <div class="rep-acts"><button class="text-btn" data-a="unban">제한 풀기</button><button class="text-btn red" data-a="ban">경고·제한</button><button class="text-btn red" data-a="delacct">계정 삭제</button></div></div>`;
   }
   // ---------- 관리자: 공지·문의·통계·오래된 글 ----------
   function inquiryCard(q) {
@@ -2171,7 +2335,7 @@ function adminView() {
     open: '신고된 글과 대화를 확인하고 처리해요.',
     done: '처리를 마친 신고예요. 다시 열 수 있어요.',
     chats: `모든 대화를 읽기 전용으로 볼 수 있어요. 최근 대화 ${ADMIN_CHAT_LIMIT}개까지 보여요.`,
-    bans: '이용을 제한하면 그 계정은 글을 올리거나 채팅할 수 없어요.',
+    bans: '지금 제한 중인 계정이에요. 기간이 끝나면 저절로 풀려요. 서로 다른 3명이 대화를 신고한 계정은 24시간 자동으로 멈추니 확인해 주세요.',
     inq: '학생이 보낸 문의예요. 답하면 휴대폰 앱으로 알림이 가요.',
     notice: '앱 맨 위에 보이는 공지예요. 약관을 바꿀 때는 7일 전에 올려 주세요.',
     stats: '서비스 사용 현황이에요.',
@@ -2203,7 +2367,7 @@ function adminView() {
     const open = reports.filter((r) => r.status === 'open'), done = reports.filter((r) => r.status === 'done');
     const inqOpen = inquiries.filter((q) => q.status === 'open').length;
     const tabs = [['open', `처리할 신고 ${open.length}`], ['done', `처리한 신고 ${done.length}`], ['inq', `문의 ${inqOpen}`],
-      ['chats', `전체 대화 ${allChats.length}`], ['bans', `이용 제한 ${bans.length}`], ['notice', '공지'], ['stats', '통계'], ['old', '오래된 글']];
+      ['chats', `전체 대화 ${allChats.length}`], ['bans', `이용 제한 ${activeBans().length}`], ['notice', '공지'], ['stats', '통계'], ['old', '오래된 글']];
     const t = adminState.tab;
     let body;
     if (problem) body = `<div class="empty-big">${esc(problem)}</div>`;
@@ -2225,7 +2389,7 @@ function adminView() {
         : oldItems.length ? `<div class="mask-tools" style="padding:8px 16px"><button class="text-btn" data-old-all>모두 해결됨으로 표시 (${oldItems.length}개)</button></div>` + oldItems.map(oldCard).join('')
           : `<div class="empty-big">${OLD_DAYS}일이 지난 찾는 중·보관 중 글이 없어요.</div>`;
     } else if (!loaded) body = '<div class="empty-big">불러오는 중…</div>';
-    else if (t === 'bans') body = bans.length ? bans.map(banCard).join('') : '<div class="empty-big">이용을 제한한 계정이 없어요.</div>';
+    else if (t === 'bans') body = activeBans().length ? activeBans().map(banCard).join('') : '<div class="empty-big">지금 제한 중인 계정이 없어요.</div>';
     else {
       const list = t === 'open' ? open : done;
       body = list.length ? list.map(reportCard).join('') : `<div class="empty-big">${t === 'open' ? '처리할 신고가 없어요.' : '처리한 신고가 없어요.'}</div>`;
@@ -2276,19 +2440,30 @@ function adminView() {
       batch.commit().then(() => { items.set(item.id, null); toast('글을 삭제했어요.'); render(); }).catch(fail('삭제하지 못했어요.'));
     } else if (a === 'ban') {
       if (uid === S.uid) return toast('내 계정은 제한할 수 없어요.');
-      let reason = '';
+      let reason = '', level = '';
+      const suggest = nextLevel(uid);
+      const body = `<p>${esc(who(uid))} · 지난 조치: ${esc(historyText(uid))}</p>
+        <div class="opts">${LEVELS.map(([v, label, desc]) => `<label class="opt"><input type="radio" name="lvl" value="${v}"${v === suggest ? ' checked' : ''}><span>${label}${v === suggest ? ' (다음 단계)' : ''}<small class="opt-sub">${desc}</small></span></label>`).join('')}</div>
+        <label class="l" for="ban-in">사유 (본인에게 보여요)</label><input class="input" id="ban-in" maxlength="100">`;
       const k = await dialog({
-        title: '이용을 제한할까요?', body: `<p>${esc(who(uid))} 계정은 글을 올리거나 채팅할 수 없게 돼요. 언제든 풀 수 있어요.</p><label class="l" for="ban-in">사유 (본인에게 보여요)</label><input class="input" id="ban-in" maxlength="100">`,
-        actions: [['cancel', '취소', 'muted'], ['ok', '제한하기', 'danger']],
+        title: '경고하거나 이용을 제한할까요?', body,
+        actions: [['cancel', '취소', 'muted'], ['ok', '보내기', 'danger']],
         onOpen: {
           init: (bg) => { bg.querySelector('#ban-in').value = r ? r.reason : ''; },
-          validate: (bg) => { reason = bg.querySelector('#ban-in').value.trim(); if (!reason) { toast('사유를 적어 주세요.'); return false; } return true; },
+          validate: (bg) => {
+            const c = bg.querySelector('input[name=lvl]:checked');
+            if (!c) { toast('단계를 골라 주세요.'); return false; }
+            level = c.value;
+            reason = bg.querySelector('#ban-in').value.trim();
+            if (!reason) { toast('사유를 적어 주세요.'); return false; }
+            return true;
+          },
         },
       });
-      if (k === 'ok') setDoc(doc(db, 'bans', uid), { reason, at: serverTimestamp(), by: S.uid }).then(() => toast('이용을 제한했어요.')).catch(fail('제한하지 못했어요.'));
+      if (k === 'ok') applySanction(uid, level, reason).then(() => toast(level === 'warn' ? '경고를 보냈어요.' : '이용을 제한했어요.')).catch(fail('처리하지 못했어요.'));
     } else if (a === 'unban') {
       const k = await dialog({ text: `${who(uid)} 계정의 이용 제한을 풀까요?`, actions: [['cancel', '취소', 'muted'], ['ok', '풀기']] });
-      if (k === 'ok') deleteDoc(doc(db, 'bans', uid)).then(() => toast('제한을 풀었어요.')).catch(fail('풀지 못했어요.'));
+      if (k === 'ok') liftBan(uid).then(() => toast('제한을 풀었어요.')).catch(fail('풀지 못했어요.'));
     } else if (a === 'done' || a === 'reopen') {
       updateDoc(doc(db, 'abuseReports', r.id), { status: a === 'done' ? 'done' : 'open', handledAt: serverTimestamp(), handledBy: S.uid })
         .then(() => toast(a === 'done' ? '처리한 신고로 옮겼어요.' : '처리할 신고로 옮겼어요.')).catch(fail('바꾸지 못했어요.'));
@@ -2359,6 +2534,14 @@ async function adminChat(chatId, targetUid, known) {
     if (bulk) { maskAll(chat, list, lastId(), bulk.dataset.bulk); return; }
     const mb = e.target.closest('[data-mask]');
     if (mb) { const m = byId.get(mb.dataset.mask); if (m) maskMessage(chat, m, m.id === lastId()); return; }
+    // 신고로 가려진 사진을 확인한 뒤 다시 보이게 합니다.
+    const ub = e.target.closest('[data-unhide]');
+    if (ub) {
+      const k = await dialog({ title: '사진을 다시 보이게 할까요?', text: '문제가 없는 사진이면 두 사람 화면에 다시 보여요. 이 사진은 다시 신고로 가릴 수 없어요.', actions: [['cancel', '취소', 'muted'], ['ok', '다시 보이게']] });
+      if (k === 'ok') updateDoc(doc(db, 'chats', chatId, 'messages', ub.dataset.unhide), { hidden: false, hiddenBy: S.uid, hiddenAt: serverTimestamp() })
+        .then(() => toast('사진을 다시 보이게 했어요.')).catch(fail('바꾸지 못했어요.'));
+      return;
+    }
     const img = e.target.closest('img[data-photo]');
     if (img) showPhoto(img.dataset.photo);
   });
@@ -2386,7 +2569,7 @@ async function adminChat(chatId, targetUid, known) {
       if (m.type === 'notice') html += `<div class="notice ${cls}" data-mid="${esc(m.id)}">${pick}${esc(m.text)}</div>`;
       else {
         if (!prev || prev.sender !== m.sender || prev.type === 'notice') html += `<div class="who ${m.sender === targetUid ? 'target' : ''}">${esc(name(m.sender))}</div>`;
-        html += `<div class="msg ${cls}" data-mid="${esc(m.id)}">${pick}${messageBody(m)}<span class="tm">${clock(m.at)}</span>${selecting ? '' : `<button class="mask-btn" data-mask="${esc(m.id)}">가리기</button>`}</div>`;
+        html += `<div class="msg ${cls}" data-mid="${esc(m.id)}">${pick}${messageBody(m, true)}<span class="tm">${clock(m.at)}</span>${selecting ? '' : `<button class="mask-btn" data-mask="${esc(m.id)}">가리기</button>`}</div>`;
       }
       prev = m;
     }
@@ -2401,7 +2584,7 @@ async function adminChat(chatId, targetUid, known) {
     byId.clear();
     list = snap.docs.map((d) => {
       const x = d.data({ serverTimestamps: 'estimate' });
-      const m = { id: d.id, sender: x.sender || '', type: x.type || 'text', text: x.text || '', image: x.image || '', at: ms(x.at), masked: x.masked === true };
+      const m = { id: d.id, sender: x.sender || '', type: x.type || 'text', text: x.text || '', image: x.image || '', at: ms(x.at), masked: x.masked === true, hidden: x.hidden === true };
       byId.set(m.id, m);
       return m;
     });
