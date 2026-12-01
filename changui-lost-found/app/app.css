@@ -564,3 +564,8 @@ body.picking .view { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
 .ex-box .ex-reason { color: var(--text); font-weight: 600; }
 .ex-box .ex-contact { margin-top: 18px; font-size: 13px; color: var(--text3); word-break: break-all; }
 body.is-expelled .shell, body.is-expelled .tabbar, body.is-expelled .dialog-bg, body.is-expelled .viewer, body.is-expelled .toast { display: none !important; }
+.ex-case { display: flex; align-items: center; justify-content: center; gap: 10px; margin: 18px 0 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.ex-case span { color: var(--text3); font-size: 13px; }
+.ex-case b { font-size: 20px; letter-spacing: .04em; font-variant-numeric: tabular-nums; font-family: ui-monospace, "SF Mono", Consolas, monospace; user-select: all; }
+.ex-case .text-btn { padding: 6px 8px; }
+.ex-box .ex-mail { display: inline-flex; margin-top: 6px; }

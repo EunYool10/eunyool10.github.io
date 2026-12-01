@@ -1,12 +1,12 @@
 {
   "android": {
-    "versionCode": 15,
-    "versionName": "2.2.0",
-    "apk": "apk/changui-lostfound-2.2.0.apk",
-    "size": 3277157,
-    "sha256": "ed320f95463915223c5f00e6129b69c379d514da7519d910824e42bfbacf2d2d"
+    "versionCode": 16,
+    "versionName": "2.2.1",
+    "apk": "apk/changui-lostfound-2.2.1.apk",
+    "size": 3277275,
+    "sha256": "1e8556555aaeeeffe8257911f2cfdf00a11156a373dfe8801d877ad0cc70a42f"
   },
   "web": {
-    "version": "2.2.0"
+    "version": "2.2.1"
   }
 }

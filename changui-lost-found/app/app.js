@@ -12,7 +12,7 @@ import {
   writeBatch, serverTimestamp, arrayUnion, arrayRemove, addDoc, increment, runTransaction, Timestamp,
 } from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js';
 
-const VERSION = '2.2.0';
+const VERSION = '2.2.1';
 // 관리자 계정(인증된 이메일)의 해시. 실제 권한은 서버 규칙이 확인하고, 여기서는 관리자 메뉴를 보일지만 정합니다.
 const ADMIN_HASHES = ['45f11a86004acc099565e8f3462b54ead74a417eeaeb31146d917a5d6f2c4be6'];
 const BANNED_TEXT = '운영자가 이 계정의 이용을 제한했어요. 글을 올리거나 채팅할 수 없어요.';
@@ -325,7 +325,7 @@ function startListeners() {
   if (!S.unsubBan) {
     S.unsubBan = onSnapshot(doc(db, 'bans', S.uid), (d) => {
       const x = d.exists() ? d.data() : null;
-      S.ban = x ? { reason: x.reason || '운영 정책 위반', until: x.until && typeof x.until.toMillis === 'function' ? x.until.toMillis() : 0, level: x.level || 'perm' } : null;
+      S.ban = x ? { reason: x.reason || '운영 정책 위반', until: x.until && typeof x.until.toMillis === 'function' ? x.until.toMillis() : 0, level: x.level || 'perm', caseId: x.caseId || '' } : null;
       // 기간이 끝나면 화면을 다시 그려 제한 안내를 없앱니다.
       clearTimeout(S.banTimer);
       const left = S.ban && S.ban.until ? S.ban.until - Date.now() : 0;
@@ -442,10 +442,22 @@ function renderExpelled() {
     document.body.appendChild(el);
   }
   document.body.classList.add('is-expelled');
+  const caseId = S.ban.caseId || '';
+  const key = caseId + '|' + S.ban.reason;
+  if (el.dataset.key === key) return; // 같은 내용이면 다시 그리지 않아요. (복사 표시 유지)
+  el.dataset.key = key;
+  const subject = encodeURIComponent(`[이의신청] 추방 번호 ${caseId || '없음'}`);
+  const body = encodeURIComponent(`추방 번호: ${caseId || '없음'}\n이의신청 이유:\n`);
   el.innerHTML = `<div class="ex-box"><h1 id="expelled-t">영구 추방되었습니다.</h1>
     <p>운영 정책을 어겨 이 계정은 창의경영고 분실물 센터를 더 이상 쓸 수 없어요.</p>
     <p class="ex-reason">사유: ${esc(S.ban.reason)}</p>
-    <p class="ex-contact">잘못된 조치라고 생각하면 ${CONTACT}로 알려 주세요.</p></div>`;
+    ${caseId ? `<div class="ex-case"><span>추방 번호</span><b id="ex-code">${esc(caseId)}</b><button type="button" class="text-btn" id="ex-copy">복사</button></div>` : ''}
+    <p class="ex-contact">잘못된 조치라고 생각하면 ${caseId ? '위 추방 번호를 적어 ' : ''}${CONTACT}로 이의신청해 주세요.</p>
+    <a class="btn secondary ex-mail" href="mailto:${CONTACT}?subject=${subject}&body=${body}">이메일로 이의신청</a></div>`;
+  const copy = el.querySelector('#ex-copy');
+  if (copy) copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(caseId); copy.textContent = '복사했어요'; } catch { copy.textContent = '길게 눌러 복사해 주세요'; }
+  };
 }
 /** 운영자가 새로 보낸 경고가 있으면 한 번 보여 줍니다. */
 function showNewWarning() {
@@ -2133,19 +2145,32 @@ async function sanctionLog(uid) {
   const d = await getDoc(doc(db, 'sanctions', uid));
   return d.exists() && Array.isArray(d.data().log) ? d.data().log : [];
 }
-/** 경고나 제한을 기록하고(본인에게 보임), 제한이면 bans 문서도 씁니다. */
-function applySanction(uid, level, reason, log) {
+/** 경고나 제한을 기록하고(본인에게 보임), 제한이면 bans 문서도 씁니다.
+ *  영구 추방이면 추방 번호(A-000001부터 차례로)를 붙이고 추방 명단에 남겨요. 추방 번호를 돌려줍니다. */
+async function applySanction(uid, level, reason, log, nick = '') {
+  if (level === 'perm') {
+    return runTransaction(db, async (tx) => {
+      const cref = doc(db, 'config', 'expelCounter');
+      const c = await tx.get(cref);
+      const n = (c.exists() && Number.isInteger(c.data().n) ? c.data().n : 0) + 1;
+      const caseId = 'A-' + String(n).padStart(6, '0');
+      tx.set(cref, { n });
+      tx.set(doc(db, 'expulsions', caseId), { n, uid, name: String(nick || '').slice(0, 40), reason, at: serverTimestamp(), by: S.uid });
+      tx.set(doc(db, 'sanctions', uid), { log: [...log.slice(-49), { kind: level, reason, at: Date.now(), by: S.uid, caseId }], at: serverTimestamp() });
+      tx.set(doc(db, 'bans', uid), { reason, at: serverTimestamp(), by: S.uid, level, caseId });
+      return caseId;
+    });
+  }
   const batch = writeBatch(db);
   batch.set(doc(db, 'sanctions', uid), { log: [...log.slice(-49), { kind: level, reason, at: Date.now(), by: S.uid }], at: serverTimestamp() });
   if (level !== 'warn') {
-    const ban = { reason, at: serverTimestamp(), by: S.uid, level };
-    if (level !== 'perm') ban.until = Timestamp.fromMillis(Date.now() + (level === '1d' ? 1 : 7) * DAY_MS);
-    batch.set(doc(db, 'bans', uid), ban);
+    batch.set(doc(db, 'bans', uid), { reason, at: serverTimestamp(), by: S.uid, level, until: Timestamp.fromMillis(Date.now() + (level === '1d' ? 1 : 7) * DAY_MS) });
   }
-  return batch.commit();
+  await batch.commit();
+  return '';
 }
-/** 경고·제한·영구 추방 창. level: 처음 골라 둘 단계(없으면 다음 단계), reason: 처음 적어 둘 사유 */
-async function sanctionDialog(uid, name, { level: preset = '', reason: presetReason = '' } = {}) {
+/** 경고·제한·영구 추방 창. level: 처음 골라 둘 단계(없으면 다음 단계), reason: 처음 적어 둘 사유, nick: 추방 명단에 남길 닉네임 */
+async function sanctionDialog(uid, name, { level: preset = '', reason: presetReason = '', nick = name } = {}) {
   if (!uid) return;
   if (uid === S.uid) return toast('내 계정은 제한할 수 없어요.');
   let log;
@@ -2180,8 +2205,9 @@ async function sanctionDialog(uid, name, { level: preset = '', reason: presetRea
     if (k2 !== 'ok') return;
   }
   try {
-    await applySanction(uid, level, reason, log);
-    toast(level === 'warn' ? '경고를 보냈어요.' : level === 'perm' ? '영구 추방했어요.' : '이용을 제한했어요.');
+    const caseId = await applySanction(uid, level, reason, log, nick);
+    if (caseId) dialog({ title: '영구 추방했어요', text: `추방 번호는 ${caseId}예요. 이의신청이 오면 관리자 페이지의 '추방 명단'에서 이 번호로 찾을 수 있어요.` });
+    else toast(level === 'warn' ? '경고를 보냈어요.' : '이용을 제한했어요.');
   } catch { toast('처리하지 못했어요.'); }
 }
 
@@ -2331,7 +2357,8 @@ function adminView() {
   let alive = true;
   setBar({ title: '관리자', back: true });
   let reports = [], bans = [], allChats = [], reported = new Set(), loaded = false, chatsLoaded = false, problem = '', built = false;
-  let unsubR = null, unsubB = null, unsubC = null, unsubRC = null, unsubInq = null, unsubS = null;
+  let unsubR = null, unsubB = null, unsubC = null, unsubRC = null, unsubInq = null, unsubS = null, unsubE = null;
+  let expulsions = []; // 영구 추방 명단 [{ id: 'A-000001', n, uid, name, reason, at, liftedAt }]
   let sanc = new Map(); // uid -> 경고·제한 기록 [{ kind, reason, at, by }]
   let inquiries = [], inqLoaded = false, stats = null, statsLoading = false, oldItems = null, oldLoading = false;
   const items = new Map(); // 목록(최근 150개) 밖의 글: id -> 물건 | null(삭제됨) | 'loading'
@@ -2353,10 +2380,18 @@ function adminView() {
     unsubB = onSnapshot(collection(db, 'bans'), (snap) => {
       bans = snap.docs.map((d) => {
         const x = d.data({ serverTimestamps: 'estimate' });
-        return { uid: d.id, reason: x.reason || '', at: ms(x.at), until: x.until ? ms(x.until) : 0, level: x.level || 'perm', auto: x.by === 'auto' };
+        return { uid: d.id, reason: x.reason || '', at: ms(x.at), until: x.until ? ms(x.until) : 0, level: x.level || 'perm', auto: x.by === 'auto', caseId: x.caseId || '' };
       }).sort((a, b) => b.at - a.at);
       render();
     }, () => { unsubB = null; });
+    // 영구 추방 명단 (A-000001부터)
+    unsubE = onSnapshot(query(collection(db, 'expulsions'), orderBy('n', 'asc')), (snap) => {
+      expulsions = snap.docs.map((d) => {
+        const x = d.data({ serverTimestamps: 'estimate' });
+        return { id: d.id, n: x.n || 0, uid: x.uid || '', name: x.name || '', reason: x.reason || '', at: ms(x.at), liftedAt: x.liftedAt ? ms(x.liftedAt) : 0 };
+      });
+      render();
+    }, () => { unsubE = null; });
     unsubS = onSnapshot(collection(db, 'sanctions'), (snap) => {
       sanc = new Map(snap.docs.map((d) => [d.id, Array.isArray(d.data().log) ? d.data().log : []]));
       render();
@@ -2382,8 +2417,8 @@ function adminView() {
     }, () => { unsubInq = null; });
   }
   function stop() {
-    for (const u of [unsubR, unsubB, unsubC, unsubRC, unsubInq, unsubS]) if (u) u();
-    unsubR = unsubB = unsubC = unsubRC = unsubInq = unsubS = null;
+    for (const u of [unsubR, unsubB, unsubC, unsubRC, unsubInq, unsubS, unsubE]) if (u) u();
+    unsubR = unsubB = unsubC = unsubRC = unsubInq = unsubS = unsubE = null;
   }
 
   function itemOf(id) {
@@ -2429,6 +2464,11 @@ function adminView() {
   const evidenceId = (r) => (r.chatId ? (r.detail.startsWith('사진 신고: ') ? vaultMsgId(r.chatId, r.detail.slice(7).trim()) : '') : r.itemId ? 'i_' + r.itemId : '');
   function liftBan(uid) {
     const batch = writeBatch(db);
+    const b = bans.find((x) => x.uid === uid);
+    // 영구 추방을 풀면 명단에 푼 때를 적어요. (명단에서 지우지는 않아요)
+    if (b && b.caseId && expulsions.some((e) => e.id === b.caseId && !e.liftedAt)) {
+      batch.update(doc(db, 'expulsions', b.caseId), { liftedAt: serverTimestamp(), liftedBy: S.uid });
+    }
     batch.delete(doc(db, 'bans', uid));
     batch.set(doc(db, 'sanctions', uid), { log: [...logOf(uid).slice(-49), { kind: 'lift', reason: '', at: Date.now(), by: S.uid }], at: serverTimestamp() });
     return batch.commit();
@@ -2460,12 +2500,28 @@ function adminView() {
   }
   function banCard(b) {
     return `<div class="rep" data-uid="${esc(b.uid)}">
-      <div class="rep-top"><span class="rep-kind">${b.auto ? '<span class="tag-red">자동 제한</span> · 신고 3명' : KIND_LABEL[b.level] || '이용 제한'}</span><span>${stamp(b.at)}</span></div>
+      <div class="rep-top"><span class="rep-kind">${b.auto ? '<span class="tag-red">자동 제한</span> · 신고 3명' : (KIND_LABEL[b.level] || '이용 제한') + (b.caseId ? ' · ' + esc(b.caseId) : '')}</span><span>${stamp(b.at)}</span></div>
       <div class="rep-title">${esc(who(b.uid))}</div>
       ${line('사유', b.reason)}${line('기간', b.until ? `${stamp(b.until)}까지` : '운영자가 풀 때까지 (앱 화면을 볼 수 없음)')}
       ${line('받은 신고', reports.filter((x) => x.targetUid === b.uid).length + '건')}${line('지난 조치', historyOf(b.uid))}
       <div class="rep-acts"><button class="text-btn" data-a="unban">${b.until ? '제한 풀기' : '추방 풀기'}</button><button class="text-btn red" data-a="ban">경고·제한</button><button class="text-btn red" data-a="delacct">계정 삭제</button></div></div>`;
   }
+  // 영구 추방 명단 한 줄: 추방 번호, 닉네임, 사유, 추방한 때, 풀린 때
+  function expelCard(e) {
+    const active = !e.liftedAt && banOf(e.uid) && !banOf(e.uid).until;
+    return `<div class="rep" data-uid="${esc(e.uid)}">
+      <div class="rep-top"><span class="rep-kind">${esc(e.id)}</span><span>${active ? '<span class="tag-red">추방 중</span>' : '풀림'}</span></div>
+      <div class="rep-title">${esc(e.name || '이름 모름')} <span class="caption">(${esc(e.uid.slice(0, 6))})</span></div>
+      ${line('사유', e.reason)}${line('추방한 때', stamp(e.at))}${e.liftedAt ? line('푼 때', stamp(e.liftedAt)) : ''}
+      ${active ? '<div class="rep-acts"><button class="text-btn" data-a="unban">추방 풀기</button><button class="text-btn red" data-a="delacct">계정 삭제</button></div>' : '<div style="height:8px"></div>'}</div>`;
+  }
+  function expelHtml() {
+    const q = adminState.q.trim().toLowerCase();
+    const list = q ? expulsions.filter((e) => [e.id, e.name, e.reason, e.uid].some((s) => s.toLowerCase().includes(q))) : expulsions;
+    if (!expulsions.length) return '<div class="empty-big">아직 영구 추방한 계정이 없어요.</div>';
+    return list.length ? list.map(expelCard).join('') : `<div class="empty-big">'${esc(adminState.q.trim())}'에 맞는 기록이 없어요.</div>`;
+  }
+
   // ---------- 관리자: 공지·문의·통계·오래된 글 ----------
   function inquiryCard(q) {
     return `<div class="rep" data-inq="${esc(q.id)}" data-uid="${esc(q.uid)}">
@@ -2753,6 +2809,7 @@ function adminView() {
     stats: '서비스 사용 현황이에요.',
     old: `올린 지 ${OLD_DAYS}일이 지난 찾는 중·보관 중 글이에요.`,
     vault: '가리거나 지운 메시지·사진, 지운 글과 대화방, 신고된 글과 사진의 원래 내용이에요. 운영자만 볼 수 있고, 여기서 지우기 전까지 남아요.',
+    expel: '영구 추방한 계정을 추방 번호 순서로 모았어요. 추방된 사람은 화면에서 이 번호를 보고 이메일로 이의신청해요. 추방을 풀어도 기록은 남아요.',
   };
   function render() {
     if (!alive) return;
@@ -2787,12 +2844,13 @@ function adminView() {
     const open = reports.filter((r) => r.status === 'open'), done = reports.filter((r) => r.status === 'done');
     const inqOpen = inquiries.filter((q) => q.status === 'open').length;
     const tabs = [['open', `처리할 신고 ${open.length}`], ['done', `처리한 신고 ${done.length}`], ['inq', `문의 ${inqOpen}`],
-      ['chats', `전체 대화 ${allChats.length}`], ['bans', `이용 제한 ${activeBans().length}`], ['vault', '보관함'], ['notice', '공지'], ['stats', '통계'], ['old', '오래된 글']];
+      ['chats', `전체 대화 ${allChats.length}`], ['bans', `이용 제한 ${activeBans().length}`], ['expel', `추방 명단 ${expulsions.length}`], ['vault', '보관함'], ['notice', '공지'], ['stats', '통계'], ['old', '오래된 글']];
     const t = adminState.tab;
     document.body.classList.toggle('picking', t === 'chats' && !!chatSel);
     let body;
     if (problem) body = `<div class="empty-big">${esc(problem)}</div>`;
     else if (t === 'chats') body = chatsHtml();
+    else if (t === 'expel') body = expelHtml();
     else if (t === 'vault') body = vaultHtml();
     else if (t === 'inq') {
       body = !inqLoaded ? '<div class="empty-big">불러오는 중…</div>' : inquiries.length ? inquiries.map(inquiryCard).join('') : '<div class="empty-big">문의가 없어요.</div>';
@@ -2814,7 +2872,8 @@ function adminView() {
     }
     $('#adm-tabs').innerHTML = tabs.map(([k, label]) => `<button class="chip ${t === k ? 'on' : ''}" data-t="${k}">${label}</button>`).join('');
     $('#adm-cap').textContent = t === 'chats' && chatSel ? '지울 대화를 고르세요. 사진과 대화 내용은 보관함에 남아요.' : CAPTIONS[t] || '';
-    $('#adm-search').hidden = t !== 'chats';
+    $('#adm-search').hidden = t !== 'chats' && t !== 'expel';
+    $('#adm-q').placeholder = t === 'expel' ? '추방 번호(A-000001)나 닉네임 검색' : '물건, 닉네임, 메시지 검색';
     if (body !== null) $('#adm-list').innerHTML = body;
     const nn = $('#adm-notice-now');
     if (nn) nn.textContent = '지금 공지: ' + (S.notice && S.notice.text ? S.notice.text : '없음');
@@ -2890,7 +2949,7 @@ function adminView() {
       if (k !== 'del') return;
       if (await adminDeleteItem(item)) { items.set(item.id, null); render(); }
     } else if (a === 'ban') {
-      sanctionDialog(uid, who(uid), { reason: r ? r.reason : '' });
+      sanctionDialog(uid, who(uid), { reason: r ? r.reason : '', nick: nameOf(uid) === '이름 모름' ? '' : nameOf(uid) });
     } else if (a === 'unban') {
       const b = banOf(uid);
       const k = await dialog({ text: `${who(uid)} 계정의 ${b && !b.until ? '영구 추방' : '이용 제한'}을 풀까요?`, actions: [['cancel', '취소', 'muted'], ['ok', '풀기']] });
