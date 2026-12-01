@@ -533,3 +533,34 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .stat-table tr:last-child td { border-bottom: 0; }
 .viewer-act { position: absolute; left: 50%; bottom: max(24px, env(safe-area-inset-bottom)); transform: translateX(-50%); height: 44px; padding: 0 20px; border: 1px solid rgba(255,255,255,.45); border-radius: 8px; background: rgba(0,0,0,.55); color: #fff; font-size: 15px; cursor: pointer; }
 .msgs .bubble.muted-bubble, .msgs .msg.me .bubble.muted-bubble { background: var(--surface); color: var(--text2); border: 1px solid var(--line); }
+
+/* 대화 정리 · 관리자 대화 골라서 지우기 */
+.pickrow { cursor: pointer; align-items: center; }
+.pickrow.picked { background: var(--bg); }
+.chatrow.pickrow .pick { margin-right: 0; }
+.rep-chat.pickrow { display: flex; gap: 12px; }
+.rep-chat .grow { flex: 1; min-width: 0; }
+body.picking .tabbar { display: none; }
+body.picking .view { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
+.sel-bar.page-sel { position: fixed; left: 0; right: 0; bottom: 0; z-index: 7; }
+@media (min-width: 960px) { .sel-bar.page-sel { left: 232px; } }
+
+/* 관리자: 거르기 줄, 보관함 */
+.adm-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 6px 10px; background: var(--surface); border-bottom: 1px solid var(--line); }
+.adm-filter > button:not(.text-btn) { border: 0; background: none; height: 36px; padding: 0 10px; border-radius: 6px; color: var(--text2); font-size: 14px; }
+.adm-filter > button:not(.text-btn):hover { background: var(--bg); }
+.adm-filter > button.on { color: var(--text); font-weight: 700; box-shadow: inset 0 -2px 0 var(--accent-fill); border-radius: 0; }
+.adm-filter .grow { flex: 1; }
+.v-img { display: block; max-width: min(100%, 320px); max-height: 240px; margin: 8px 0 4px; border: 1px solid var(--line); border-radius: 8px; object-fit: contain; background: var(--thumb); cursor: zoom-in; }
+.section .grid { padding: 8px 12px 12px; }
+.section .grid img { cursor: zoom-in; }
+.drawer-h { margin: 0; padding: 14px 20px 2px; font-size: 13px; font-weight: 600; color: var(--text3); }
+
+/* 영구 추방: 모든 화면을 덮어요 */
+.expelled { position: fixed; inset: 0; z-index: 2147483000; background: var(--surface); display: grid; place-items: center; padding: 24px 16px; overflow-y: auto; }
+.ex-box { max-width: 420px; text-align: center; }
+.ex-box h1 { margin: 0 0 14px; font-size: 24px; line-height: 1.35; }
+.ex-box p { margin: 0 0 8px; color: var(--text2); line-height: 1.6; word-break: keep-all; }
+.ex-box .ex-reason { color: var(--text); font-weight: 600; }
+.ex-box .ex-contact { margin-top: 18px; font-size: 13px; color: var(--text3); word-break: break-all; }
+body.is-expelled .shell, body.is-expelled .tabbar, body.is-expelled .dialog-bg, body.is-expelled .viewer, body.is-expelled .toast { display: none !important; }

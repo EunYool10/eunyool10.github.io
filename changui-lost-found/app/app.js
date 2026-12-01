@@ -8,11 +8,11 @@ import {
 } from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js';
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager, memoryLocalCache,
-  collection, doc, query, orderBy, limit, limitToLast, where, onSnapshot, getDoc, getDocs, setDoc, updateDoc, deleteDoc, getCountFromServer,
+  collection, collectionGroup, doc, query, orderBy, limit, limitToLast, startAfter, where, onSnapshot, getDoc, getDocs, setDoc, updateDoc, deleteDoc, getCountFromServer,
   writeBatch, serverTimestamp, arrayUnion, arrayRemove, addDoc, increment, runTransaction, Timestamp,
 } from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js';
 
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
 // 관리자 계정(인증된 이메일)의 해시. 실제 권한은 서버 규칙이 확인하고, 여기서는 관리자 메뉴를 보일지만 정합니다.
 const ADMIN_HASHES = ['45f11a86004acc099565e8f3462b54ead74a417eeaeb31146d917a5d6f2c4be6'];
 const BANNED_TEXT = '운영자가 이 계정의 이용을 제한했어요. 글을 올리거나 채팅할 수 없어요.';
@@ -217,7 +217,13 @@ function chatFrom(d) {
     guestName: x.guestName || '', lastText: x.lastText || '', lastSender: x.lastSender || '', lastAt: ms(x.lastAt),
     ownerReadAt: ms(x.ownerReadAt), guestReadAt: ms(x.guestReadAt), blockedBy: x.blockedBy || '',
     leftBy: Array.isArray(x.leftBy) ? x.leftBy : [], ownerSent: x.ownerSent === true, guestSent: x.guestSent === true,
+    createdAt: x.createdAt && typeof x.createdAt.toMillis === 'function' ? x.createdAt.toMillis() : 0,
   };
+}
+function messageFrom(d) {
+  const x = d.data({ serverTimestamps: 'estimate' }) || {};
+  return { id: d.id, sender: x.sender || '', type: x.type || 'text', text: x.text || '', image: x.image || '', at: ms(x.at),
+    masked: x.masked === true, hidden: x.hidden === true, pending: d.metadata.hasPendingWrites };
 }
 const isLost = (r) => r.kind === 'lost';
 const kindLabel = (k) => (k === 'lost' ? '분실물' : '습득물');
@@ -319,7 +325,7 @@ function startListeners() {
   if (!S.unsubBan) {
     S.unsubBan = onSnapshot(doc(db, 'bans', S.uid), (d) => {
       const x = d.exists() ? d.data() : null;
-      S.ban = x ? { reason: x.reason || '운영 정책 위반', until: x.until && typeof x.until.toMillis === 'function' ? x.until.toMillis() : 0 } : null;
+      S.ban = x ? { reason: x.reason || '운영 정책 위반', until: x.until && typeof x.until.toMillis === 'function' ? x.until.toMillis() : 0, level: x.level || 'perm' } : null;
       // 기간이 끝나면 화면을 다시 그려 제한 안내를 없앱니다.
       clearTimeout(S.banTimer);
       const left = S.ban && S.ban.until ? S.ban.until - Date.now() : 0;
@@ -415,6 +421,32 @@ function blockedByBan() {
   toast(bannedText());
   return true;
 }
+/** 영구 추방된 계정인지 (기간 없는 'perm' 제한). 앱 화면을 아예 볼 수 없어요. */
+const expelledNow = () => !!(S.ban && S.ban.level === 'perm' && !S.ban.until);
+const CONTACT = 'eunyool100208@gmail.com';
+/** 영구 추방이면 모든 화면 위에 '영구 추방되었습니다.'만 보여 줍니다. */
+function renderExpelled() {
+  let el = document.getElementById('expelled');
+  if (!expelledNow()) {
+    if (el) el.remove();
+    document.body.classList.remove('is-expelled');
+    return;
+  }
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'expelled';
+    el.className = 'expelled';
+    el.setAttribute('role', 'alertdialog');
+    el.setAttribute('aria-modal', 'true');
+    el.setAttribute('aria-labelledby', 'expelled-t');
+    document.body.appendChild(el);
+  }
+  document.body.classList.add('is-expelled');
+  el.innerHTML = `<div class="ex-box"><h1 id="expelled-t">영구 추방되었습니다.</h1>
+    <p>운영 정책을 어겨 이 계정은 창의경영고 분실물 센터를 더 이상 쓸 수 없어요.</p>
+    <p class="ex-reason">사유: ${esc(S.ban.reason)}</p>
+    <p class="ex-contact">잘못된 조치라고 생각하면 ${CONTACT}로 알려 주세요.</p></div>`;
+}
 /** 운영자가 새로 보낸 경고가 있으면 한 번 보여 줍니다. */
 function showNewWarning() {
   const key = 'lf_warn_seen_' + S.uid;
@@ -424,7 +456,7 @@ function showNewWarning() {
   store.set(key, String(w.at));
   dialog({
     title: '운영자 경고를 받았어요',
-    body: `<p>사유: ${esc(w.reason || '운영 정책 위반')}</p><p>같은 일이 되풀이되면 글쓰기와 채팅이 1일, 7일 또는 계속 제한될 수 있어요. 자세한 기준은 '이용 방법' › '운영 정책'에서 볼 수 있어요.</p>`,
+    body: `<p>사유: ${esc(w.reason || '운영 정책 위반')}</p><p>같은 일이 되풀이되면 글쓰기와 채팅이 1일이나 7일 동안 막히거나 영구 추방될 수 있어요. 자세한 기준은 '이용 방법' › '운영 정책'에서 볼 수 있어요.</p>`,
   });
 }
 /** 사진 메시지를 보낼 수 있는 계정인지 (Google·카카오·인증을 마친 이메일 계정만) */
@@ -607,8 +639,9 @@ function report(targetUid, itemId, chatId, reason, hidePhoto = '') {
   batch.set(repRef, { reporterUid: S.uid, targetUid, itemId, chatId, reason, detail: hidePhoto ? '사진 신고: ' + hidePhoto : '', at: serverTimestamp() });
   if (hidePhoto) batch.update(doc(db, 'chats', chatId, 'messages', hidePhoto), { hidden: true, hiddenBy: S.uid, hiddenAt: serverTimestamp() });
   batch.set(limitsRef(), lim, { merge: true });
-  // 대화 신고면 서버가 여러 명의 신고가 쌓였는지 확인합니다. (3명이 넘으면 24시간 자동 제한)
-  batch.commit().then(() => { if (chatId) notify('/report/check', { reportId: repRef.id }); }).catch(fail('신고를 보내지 못했어요.'));
+  // 서버가 신고된 글·사진의 원래 내용을 운영자 보관함에 남기고, 대화 신고면 여러 명의 신고가 쌓였는지 확인합니다.
+  // (서로 다른 3명이 신고하면 24시간 자동 제한)
+  batch.commit().then(() => notify('/report/check', { reportId: repRef.id })).catch(fail('신고를 보내지 못했어요.'));
   // 관리자 페이지에서 '신고됨'으로 보이게 표시합니다. (이미 표시된 대화면 서버가 거절하지만 괜찮습니다.)
   if (chatId) setDoc(doc(db, 'reportedChats', chatId), { at: serverTimestamp() }).catch(() => {});
   return true;
@@ -777,6 +810,7 @@ function route() {
 window.addEventListener('hashchange', route);
 
 function refresh() {
+  renderExpelled();
   renderNav();
   if (current && current.refresh) current.refresh();
 }
@@ -799,14 +833,17 @@ function itemRow(r) {
       ${line(placeTitle(r), r.place)}${isLost(r) ? line('특징', (r.detail || '').split('\n')[0]) : line('맡긴 곳', r.storage)}
     </div></a>`;
 }
-function chatRow(c) {
+/** 대화 목록 한 줄. pick이 true/false면 '정리'에서 고르는 줄로 그려요. */
+function chatRow(c, pick) {
   let last = c.lastText || '대화를 시작해 보세요.';
   if (c.blockedBy) last = '차단된 대화';
   else if (c.leftBy.includes(otherUid(c))) last = '상대가 대화방을 나갔어요.';
   const unread = isUnread(c);
-  return `<a class="chatrow" href="#/chat/${safeId(c.id)}">${thumbHtml('chat' + c.itemId, c.itemThumb)}
+  const open = pick === undefined ? `<a class="chatrow" href="#/chat/${safeId(c.id)}">`
+    : `<div class="chatrow pickrow ${pick ? 'picked' : ''}" data-cid="${esc(c.id)}" role="checkbox" aria-checked="${pick}" tabindex="0"><span class="pick ${pick ? 'on' : ''}" aria-hidden="true"></span>`;
+  return `${open}${thumbHtml('chat' + c.itemId, c.itemThumb)}
     <div style="flex:1;min-width:0"><div class="l1"><span class="who"><span class="n">${esc(otherName(c))}</span><span class="it">${esc(c.itemName)}</span></span><span class="tm">${c.lastText ? timeLabel(c.lastAt) : ''}</span></div>
-    <div class="l2"><span class="last ${unread ? 'unread' : ''}">${esc(last)}</span>${unread ? '<i class="dot"></i>' : ''}</div></div></a>`;
+    <div class="l2"><span class="last ${unread ? 'unread' : ''}">${esc(last)}</span>${unread ? '<i class="dot"></i>' : ''}</div></div>${pick === undefined ? '</a>' : '</div>'}`;
 }
 
 // ---------- 공지 ----------
@@ -986,9 +1023,22 @@ function itemView(id) {
         <div class="btn-row"><button class="btn primary" id="primary">${primary}</button><button class="btn secondary" id="share">공유하기</button></div>
         <div class="caption">${note}</div></div>
       <div class="section-h">내용</div><dl class="section" style="margin:0">${fields.join('<div class="divider"></div>')}</dl>
-      ${mine ? `<div class="section-h">이 물건으로 온 대화</div><div class="section list">${chats.length ? chats.map(chatRow).join('') : '<div class="empty">아직 온 대화가 없어요.</div>'}</div>` : ''}
+      ${mine ? `<div class="section-h">이 물건으로 온 대화</div><div class="section list">${chats.length ? chats.map((c) => chatRow(c)).join('') : '<div class="empty">아직 온 대화가 없어요.</div>'}</div>` : ''}
       ${r.status === 'resolved' ? '' : `<div class="section-h">비슷한 ${other}</div><div class="section list">${m.length ? m.map(itemRow).join('') : `<div class="empty">아직 비슷한 ${other}이 없어요. 종류와 이름이 비슷한 물건이 올라오면 여기에 보여요.</div>`}</div>`}
-      <div class="section danger-row"><button id="bottom">${mine ? '삭제하기' : '이 글 신고하기'}</button></div></div>`;
+      <div class="section danger-row"><button id="bottom">${mine ? '삭제하기' : '이 글 신고하기'}</button></div>
+      ${S.admin && !mine ? `<div class="section-h">운영자</div><div class="section" id="adm-item">
+        <button class="row" data-adm="sanction"><span class="grow">올린 사람 경고·제한</span><span class="row-val">${esc(r.ownerName)}</span>${icon('chev', 'chev')}</button><div class="divider"></div>
+        <button class="row" data-adm="expel"><span class="grow" style="color:var(--danger)">올린 사람 영구 추방</span></button><div class="divider"></div>
+        <button class="row" data-adm="delete"><span class="grow" style="color:var(--danger)">글 삭제</span><span class="row-val">보관함에 남아요</span></button></div>` : ''}</div>`;
+    const admBox = $('#adm-item');
+    if (admBox) admBox.onclick = async (e) => {
+      const a = e.target.closest('[data-adm]')?.dataset.adm;
+      if (a === 'sanction' || a === 'expel') return sanctionDialog(r.ownerUid, r.ownerName, a === 'expel' ? { level: 'perm' } : {});
+      if (a === 'delete') {
+        const k = await dialog({ title: '이 글을 지울까요?', text: `'${r.name}' 글과 사진이 목록에서 사라져요. 내용과 사진은 운영자 보관함에 남아요.`, actions: [['cancel', '취소', 'muted'], ['del', '삭제', 'danger']] });
+        if (k === 'del' && await adminDeleteItem(r)) location.replace('#/');
+      }
+    };
     const ph = $('#photo');
     if (ph) ph.onclick = () => showPhoto(photo ? photoUrl('full' + r.id + r.updatedAt, photo) : thumbUrl);
     if (r.hasPhoto && photoFor !== r.id + r.updatedAt) {
@@ -1148,18 +1198,62 @@ function formView(kindArg, editId) {
 
 // ---------- 채팅 목록 ----------
 function chatsView() {
-  setBar({ title: '채팅' });
+  let picked = null; // 정리하는 중이면 고른 대화 id (Set)
   const render = () => {
-    view.innerHTML = `<div class="page">${S.chats.length ? `<div class="list">${S.chats.map(chatRow).join('')}</div>`
-      : '<div class="empty-big">아직 대화가 없어요.\n습득물이나 분실물 상세 화면에서\n채팅하기를 눌러 대화를 시작해 보세요.</div>'}</div>`;
+    if (picked) for (const id of [...picked]) if (!S.chats.some((c) => c.id === id)) picked.delete(id);
+    if (!S.chats.length) picked = null;
+    document.body.classList.toggle('picking', !!picked);
+    setBar({ title: picked ? '대화 정리' : '채팅', right: S.chats.length ? `<button class="text-btn" id="chat-edit">${picked ? '취소' : '정리'}</button>` : '' });
+    const edit = $('#chat-edit');
+    if (edit) edit.onclick = () => { picked = picked ? null : new Set(); render(); };
+    if (!S.chats.length) {
+      view.innerHTML = '<div class="page"><div class="empty-big">아직 대화가 없어요.\n습득물이나 분실물 상세 화면에서\n채팅하기를 눌러 대화를 시작해 보세요.</div></div>';
+      return;
+    }
+    if (!picked) {
+      view.innerHTML = `<div class="page"><div class="list">${S.chats.map((c) => chatRow(c)).join('')}</div></div>`;
+      return;
+    }
+    const all = S.chats.every((c) => picked.has(c.id));
+    view.innerHTML = `<div class="page"><p class="caption" style="margin:0;padding:10px 16px">나갈 대화를 고르세요. 나간 대화는 내 목록에서 사라지고, 상대도 그 대화에 더 이상 메시지를 보낼 수 없어요.</p>
+      <div class="list">${S.chats.map((c) => chatRow(c, picked.has(c.id))).join('')}</div></div>
+      <div class="sel-bar page-sel"><span>${picked.size}개 선택</span><span class="grow"></span>
+        <button type="button" class="text-btn" id="pick-all">${all ? '모두 풀기' : '모두 선택'}</button><button type="button" class="text-btn red" id="pick-leave">나가기</button></div>`;
+    $('#pick-all').onclick = () => { if (all) picked.clear(); else S.chats.forEach((c) => picked.add(c.id)); render(); };
+    $('#pick-leave').onclick = leaveSelected;
   };
+  view.onclick = (e) => {
+    const row = picked && e.target.closest('[data-cid]');
+    if (!row) return;
+    e.preventDefault();
+    if (picked.has(row.dataset.cid)) picked.delete(row.dataset.cid); else picked.add(row.dataset.cid);
+    render();
+  };
+  view.onkeydown = (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-cid]')) { e.preventDefault(); e.target.click(); }
+  };
+  async function leaveSelected() {
+    const list = S.chats.filter((c) => picked && picked.has(c.id));
+    if (!list.length) return toast('나갈 대화를 먼저 골라 주세요.');
+    const k = await dialog({ title: `대화 ${list.length}개에서 나갈까요?`, text: '내 대화 목록에서 사라지고, 상대도 그 대화에 더 이상 메시지를 보낼 수 없어요.', actions: [['cancel', '취소', 'muted'], ['ok', '나가기', 'danger']] });
+    if (k !== 'ok') return;
+    const batch = writeBatch(db);
+    for (const c of list) batch.update(doc(db, 'chats', c.id), { leftBy: arrayUnion(S.uid) });
+    try {
+      await batch.commit();
+      toast(`대화 ${list.length}개에서 나갔어요.`);
+      picked = null;
+      render();
+    } catch { toast('나가지 못했어요. 잠시 뒤 다시 해 주세요.'); }
+  }
   render();
-  return { refresh: render };
+  return { refresh: render, cleanup: () => { view.onclick = null; view.onkeydown = null; document.body.classList.remove('picking'); } };
 }
 
 // ---------- 채팅방 ----------
-/** 메시지 말풍선. 운영자가 가린 메시지에는 아래에 작은 표시를 붙입니다. */
-function messageBody(m, admin = false) {
+/** 메시지 말풍선. 운영자가 가린 메시지에는 아래에 작은 표시를 붙입니다.
+ *  admin: 운영자 화면이면 신고로 가려진 사진도 보여 줘요. unhide: '다시 보이게' 버튼 (관리자 페이지의 대화 보기에서만) */
+function messageBody(m, admin = false, unhide = true) {
   let body;
   if (m.type === 'image' && m.hidden && !m.masked && !admin) {
     // 받은 사람이 신고해서 가린 사진: 두 사람 모두에게 가려져 보여요. (운영자만 원래 사진을 봄)
@@ -1168,7 +1262,7 @@ function messageBody(m, admin = false) {
   if (m.type === 'image' && !m.masked) {
     const url = photoUrl('m' + m.id, m.image);
     body = url ? `<img src="${url}" alt="보낸 사진" data-photo="${url}" data-mid="${esc(m.id)}">` : '';
-    if (admin && m.hidden) return `<div class="masked">${body}<small><span class="tag-red">신고로 가려짐</span> · <button type="button" class="text-btn" data-unhide="${esc(m.id)}" style="height:auto;padding:0;font-size:11px">다시 보이게</button></small></div>`;
+    if (admin && m.hidden) return `<div class="masked">${body}<small><span class="tag-red">신고로 가려짐</span>${unhide ? ` · <button type="button" class="text-btn" data-unhide="${esc(m.id)}" style="height:auto;padding:0;font-size:11px">다시 보이게</button>` : ' · 학생에게는 가려져 보여요'}</small></div>`;
   } else if (m.type === 'meet') {
     const [where, when] = m.text.split('\n');
     body = `<div class="bubble"><span class="meet-label">약속</span>장소  ${esc(where)}\n시간  ${esc(when || '')}</div>`;
@@ -1253,7 +1347,7 @@ function chatView(id) {
       const first = newDay || !prev || prev.sender !== m.sender || prev.type === 'notice';
       const last = !next || next.sender !== m.sender || next.type === 'notice' || Math.floor(next.at / 60000) !== Math.floor(m.at / 60000);
       const time = last ? `<span class="tm">${m.pending ? '보내는 중' : clock(m.at)}</span>` : '';
-      const body = messageBody(m);
+      const body = messageBody(m, S.admin, false);
       if (!mine && first && chat) html += `<div class="who">${esc(otherName(chat))}</div>`;
       html += `<div class="msg ${mine ? 'me' : ''}">${mine ? time + body : body + time}</div>`;
     });
@@ -1361,7 +1455,10 @@ function chatView(id) {
       <div class="sep"></div>
       <button class="act" data-a="report">신고하기</button>
       ${blockedByOther ? '' : `<button class="act" data-a="block">${chat.blockedBy === S.uid ? '차단 풀기' : '차단하기'}</button>`}
-      <button class="act red" data-a="leave">채팅방 나가기</button>`;
+      <button class="act red" data-a="leave">채팅방 나가기</button>
+      ${S.admin ? `<div class="sep"></div><p class="drawer-h">운영자</p>
+        <button class="act" data-a="adm-sanction">상대 경고·제한</button>
+        <button class="act red" data-a="adm-expel">상대 영구 추방</button>` : ''}`;
   }
   $('#drawer').addEventListener('click', async (e) => {
     const img = e.target.closest('img[data-photo]');
@@ -1372,6 +1469,7 @@ function chatView(id) {
     if (a === 'all') return gallery();
     closeDrawer();
     if (a === 'item') location.hash = '#/item/' + safeId(chat.itemId);
+    else if (a === 'adm-sanction' || a === 'adm-expel') sanctionDialog(otherUid(chat), otherName(chat), a === 'adm-expel' ? { level: 'perm' } : {});
     else if (a === 'meet') meet();
     else if (a === 'resolve' && item) {
       if (item.status === 'resolved') return setResolved(item, false);
@@ -1458,11 +1556,12 @@ const GUIDE_TABS = [
     ['개인정보는 보내지 않기', '전화번호, 주소, 학번은 채팅으로 보내지 마세요.'],
     ['사람 많은 곳에서 만나기', '교무실 앞처럼 학교 안에서 사람이 많은 곳에서 만나요.'],
     ['불쾌하면 신고·차단', '채팅방 오른쪽 위 메뉴에서 신고하거나 차단할 수 있어요.'],
-    ['운영자가 대화를 확인해요', '괴롭힘이나 사기를 막기 위해 운영자가 모든 대화를 볼 수 있어요. 욕설이나 부적절한 말은 운영자가 가릴 수 있어요.']]],
+    ['운영자가 대화를 확인해요', '괴롭힘이나 사기를 막기 위해 운영자가 모든 대화를 볼 수 있어요. 욕설이나 부적절한 말은 운영자가 가리거나 지울 수 있고, 원래 내용은 운영자만 보는 보관함에 남아요.']]],
 ];
 const FAQ = [
   ['로그인해야 하나요?', "아니요. 처음 열면 익명 계정이 자동으로 만들어져서 바로 쓸 수 있어요. 원하면 아래 '계정'에서 이메일로 가입하거나 Google·카카오로 로그인할 수 있어요."],
-  ['운영자가 채팅을 볼 수 있나요?', '네. 괴롭힘이나 사기를 막기 위해 운영자는 모든 대화를 읽을 수 있어요. 욕설이나 부적절한 말은 가릴 수 있고, 대화에 메시지를 보내지는 않아요.'],
+  ['운영자가 채팅을 볼 수 있나요?', '네. 괴롭힘이나 사기를 막기 위해 운영자는 모든 대화를 읽을 수 있어요. 욕설이나 부적절한 말은 가리거나 지울 수 있고, 대화에 메시지를 보내지는 않아요. 운영자가 가리거나 지운 메시지, 신고된 사진과 글은 운영자만 보는 보관함에 남아요.'],
+  ['대화 목록을 한 번에 정리할 수 있나요?', "네. '채팅' 탭 오른쪽 위 '정리'를 누르고 나갈 대화를 고른 뒤 '나가기'를 누르면 돼요. '모두 선택'도 있어요."],
   ['닉네임은 어떻게 바꾸나요?', "아래 '내 정보'에서 바꿀 수 있어요. 실명이나 학번은 쓰지 마세요."],
   ['브라우저 기록을 지우면 어떻게 되나요?', '가입하지 않았다면 익명 계정과 대화 목록이 사라져요. 이메일·Google·카카오로 로그인해 두면 다시 로그인해서 이어서 쓸 수 있어요.'],
   ['비밀번호를 잊었다면요?', "아래 '계정'을 눌러 로그인 화면의 '비밀번호 찾기'에서 재설정 메일을 받을 수 있어요. 로그인한 뒤에는 '비밀번호 변경'으로 바꿀 수 있어요."],
@@ -1590,7 +1689,7 @@ const EYE_OFF_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12,7
 const CLOSE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19,6.41L17.59,5 12,10.59 6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 12,13.41 17.59,19 19,17.59 13.41,12z"/></svg>';
 
 // ---------- 약관 ----------
-const LEGAL_VERSION = '2026-11-30';
+const LEGAL_VERSION = '2026-12-01';
 const LEGAL = { terms: '이용약관', privacy: '개인정보 처리방침', policy: '운영 정책' };
 const legalCache = {};
 async function legalText(kind) {
@@ -2017,8 +2116,216 @@ async function deleteMyAccount() {
 }
 
 
+// ---------- 운영자 도구 (관리자 페이지와 일반 화면에서 함께 씀) ----------
+// 경고·제한 단계. 마지막 단계인 영구 추방은 앱 화면을 아예 막아요.
+const LEVELS = [['warn', '경고', '제한 없이 경고만 보내요. 본인 앱에 사유가 떠요.'], ['1d', '1일 제한', '24시간 동안 글쓰기와 채팅을 막아요.'],
+  ['7d', '7일 제한', '7일 동안 글쓰기와 채팅을 막아요.'], ['perm', '영구 추방', "앱을 더는 쓸 수 없게 막아요. 화면에 '영구 추방되었습니다.'만 보여요."]];
+const KIND_LABEL = { warn: '경고', '1d': '1일 제한', '7d': '7일 제한', perm: '영구 추방', auto: '자동 24시간 제한', lift: '제한 풀기' };
+function historyText(log) {
+  const counts = {};
+  for (const x of log) if (x && x.kind !== 'lift') counts[x.kind] = (counts[x.kind] || 0) + 1;
+  const parts = Object.entries(counts).map(([k, n]) => `${KIND_LABEL[k] || k} ${n}번`);
+  return parts.length ? parts.join(' · ') : '없음';
+}
+/** 지난 조치 횟수를 보고 다음 단계를 먼저 골라 둡니다. */
+const nextLevel = (log) => LEVELS[Math.min(log.filter((x) => x && ['warn', '1d', '7d', 'perm'].includes(x.kind)).length, 3)][0];
+async function sanctionLog(uid) {
+  const d = await getDoc(doc(db, 'sanctions', uid));
+  return d.exists() && Array.isArray(d.data().log) ? d.data().log : [];
+}
+/** 경고나 제한을 기록하고(본인에게 보임), 제한이면 bans 문서도 씁니다. */
+function applySanction(uid, level, reason, log) {
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'sanctions', uid), { log: [...log.slice(-49), { kind: level, reason, at: Date.now(), by: S.uid }], at: serverTimestamp() });
+  if (level !== 'warn') {
+    const ban = { reason, at: serverTimestamp(), by: S.uid, level };
+    if (level !== 'perm') ban.until = Timestamp.fromMillis(Date.now() + (level === '1d' ? 1 : 7) * DAY_MS);
+    batch.set(doc(db, 'bans', uid), ban);
+  }
+  return batch.commit();
+}
+/** 경고·제한·영구 추방 창. level: 처음 골라 둘 단계(없으면 다음 단계), reason: 처음 적어 둘 사유 */
+async function sanctionDialog(uid, name, { level: preset = '', reason: presetReason = '' } = {}) {
+  if (!uid) return;
+  if (uid === S.uid) return toast('내 계정은 제한할 수 없어요.');
+  let log;
+  try { log = await sanctionLog(uid); } catch { return toast('기록을 불러오지 못했어요. 관리자 계정으로 로그인했는지 확인해 주세요.'); }
+  const suggest = preset || nextLevel(log);
+  let reason = '', level = '';
+  const body = `<p>${esc(name)} · 지난 조치: ${esc(historyText(log))}</p>
+    <div class="opts">${LEVELS.map(([v, label, desc]) => `<label class="opt"><input type="radio" name="lvl" value="${v}"${v === suggest ? ' checked' : ''}><span>${label}${!preset && v === suggest ? ' (다음 단계)' : ''}<small class="opt-sub">${esc(desc)}</small></span></label>`).join('')}</div>
+    <label class="l" for="ban-in">사유 (본인에게 보여요)</label><input class="input" id="ban-in" maxlength="100">`;
+  const k = await dialog({
+    title: preset === 'perm' ? '영구 추방할까요?' : '경고하거나 이용을 제한할까요?', body,
+    actions: [['cancel', '취소', 'muted'], ['ok', '보내기', 'danger']],
+    onOpen: {
+      init: (bg) => { bg.querySelector('#ban-in').value = presetReason; },
+      validate: (bg) => {
+        const c = bg.querySelector('input[name=lvl]:checked');
+        if (!c) { toast('단계를 골라 주세요.'); return false; }
+        level = c.value;
+        reason = bg.querySelector('#ban-in').value.trim();
+        if (!reason) { toast('사유를 적어 주세요.'); return false; }
+        return true;
+      },
+    },
+  });
+  if (k !== 'ok') return;
+  if (level === 'perm') {
+    const k2 = await dialog({
+      title: '정말 영구 추방할까요?',
+      text: `${name} 계정은 앱 화면을 더는 볼 수 없고 '영구 추방되었습니다.'만 보게 돼요. 관리자 페이지의 '이용 제한'에서 풀 수 있어요.`,
+      actions: [['cancel', '취소', 'muted'], ['ok', '영구 추방', 'danger']],
+    });
+    if (k2 !== 'ok') return;
+  }
+  try {
+    await applySanction(uid, level, reason, log);
+    toast(level === 'warn' ? '경고를 보냈어요.' : level === 'perm' ? '영구 추방했어요.' : '이용을 제한했어요.');
+  } catch { toast('처리하지 못했어요.'); }
+}
+
+// 운영자 보관함: 가리거나 지운 메시지·사진, 지운 글·대화방, 신고된 글·사진의 원래 내용 (운영자가 지울 때까지)
+const VAULT_WHY = { reported: '신고됨', masked: '운영자가 가림', deleted: '운영자가 지움', 'chat-deleted': '대화방 삭제', 'item-deleted': '글 삭제', account: '탈퇴한 계정' };
+const VAULT_CAT = { photo: '사진', message: '메시지', item: '글', chat: '대화방' };
+const vaultMsgId = (chatId, msgId) => `m_${chatId}_${msgId}`;
+function vaultFrom(d) {
+  const x = d.data({ serverTimestamps: 'estimate' }) || {};
+  return { ...x, id: d.id, savedAt: ms(x.savedAt), whys: Array.isArray(x.whys) ? x.whys : [], text: x.text || '', image: x.image || '' };
+}
+function msgVaultEntry(chat, m, why) {
+  return {
+    kind: m.type, cat: m.image ? 'photo' : 'message', hasImage: !!m.image, whys: [why],
+    chatId: chat.id, msgId: m.id, chatCreated: chat.createdAt || 0, itemId: chat.itemId, itemName: chat.itemName, itemKind: chat.itemKind,
+    sender: m.sender, senderName: m.sender === chat.ownerUid ? chat.ownerName : m.sender === chat.guestUid ? chat.guestName : '',
+    text: m.text || '', image: m.image || '', at: m.at || 0, hiddenByReport: !!m.hidden, savedAt: serverTimestamp(), savedBy: S.uid,
+  };
+}
+/** 메시지의 지금 내용을 보관함에 남깁니다. 이미 보관된 메시지는 처음 남긴 내용을 그대로 두고 이유만 더해요. */
+async function archiveMessages(chat, msgs, why) {
+  const refs = msgs.map((m) => doc(db, 'vault', vaultMsgId(chat.id, m.id)));
+  const exists = [];
+  for (let i = 0; i < refs.length; i += 20) exists.push(...await Promise.all(refs.slice(i, i + 20).map((r) => getDoc(r).then((d) => d.exists()))));
+  let batch = writeBatch(db), n = 0, size = 0;
+  const flush = async () => { if (n) await batch.commit(); batch = writeBatch(db); n = 0; size = 0; };
+  for (let i = 0; i < msgs.length; i++) {
+    if (exists[i]) { batch.update(refs[i], { whys: arrayUnion(why) }); n++; }
+    else {
+      const e = msgVaultEntry(chat, msgs[i], why);
+      if (e.image) { await setDoc(refs[i], e); continue; } // 사진은 커서 하나씩 씁니다.
+      batch.set(refs[i], e); n++; size += e.text.length * 3;
+    }
+    if (n >= 400 || size > 3000000) await flush();
+  }
+  await flush();
+}
+const itemText = (r) => [r.place && `${placeTitle(r)}: ${r.place}`, r.date && `${dateTitle(r)}: ${r.date}`,
+  r.storage && `맡긴 곳: ${r.storage}`, r.detail && `특징: ${r.detail}`].filter(Boolean).join('\n');
+/** 글과 사진을 보관함에 남깁니다. */
+async function archiveItem(r, why) {
+  const ref = doc(db, 'vault', 'i_' + r.id);
+  const ex = await getDoc(ref);
+  if (ex.exists()) { await updateDoc(ref, { whys: arrayUnion(why) }); return; }
+  let photo = '';
+  if (r.hasPhoto) {
+    const p = await getDoc(doc(db, 'items', r.id, 'photo', 'main'));
+    photo = p.exists() && isB64(p.data().data) ? p.data().data : '';
+  }
+  await setDoc(ref, {
+    kind: 'item', cat: 'item', hasImage: !!photo, whys: [why], itemId: r.id, itemName: r.name, itemKind: r.kind,
+    sender: r.ownerUid, senderName: r.ownerName, text: itemText(r), image: photo, at: r.createdAt || 0,
+    item: { category: r.category, place: r.place, date: r.date, storage: r.storage, detail: r.detail, status: r.status },
+    savedAt: serverTimestamp(), savedBy: S.uid,
+  });
+}
+/** 관리자가 글을 지웁니다. 지우기 전에 글과 사진을 보관함에 남겨요. */
+async function adminDeleteItem(r) {
+  try { await archiveItem(r, 'item-deleted'); } catch { toast('보관함에 남기지 못해서 지우지 않았어요.'); return false; }
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'items', r.id, 'photo', 'main'));
+  batch.delete(doc(db, 'items', r.id));
+  try { await batch.commit(); } catch { toast('삭제하지 못했어요.'); return false; }
+  toast('글을 지웠어요. 내용과 사진은 보관함에 남아 있어요.');
+  return true;
+}
+/** 관리자가 대화방을 지웁니다. 사진은 하나씩, 대화 내용은 기록 하나로 보관함에 남긴 뒤 메시지와 대화방을 지워요. */
+async function adminDeleteChat(c) {
+  const snap = await getDocs(collection(db, 'chats', c.id, 'messages'));
+  const msgs = snap.docs.map(messageFrom).sort((a, b) => a.at - b.at);
+  const photos = msgs.filter((m) => m.image);
+  if (photos.length) await archiveMessages(c, photos, 'chat-deleted');
+  // 문서 하나(1MB)에 들어가게, 너무 길면 오래된 메시지부터 뺍니다. (한글은 글자당 3바이트)
+  const lines = msgs.map((m) => ({ id: m.id, sender: m.sender, type: m.type, text: m.text, at: m.at, masked: m.masked, hidden: m.hidden }));
+  let bytes = lines.reduce((s, x) => s + x.text.length * 3 + 120, 0);
+  while (bytes > 850000 && lines.length) bytes -= lines.shift().text.length * 3 + 120;
+  const cut = msgs.length - lines.length;
+  await setDoc(doc(db, 'vault', `c_${c.id}_${c.createdAt || 0}`), {
+    kind: 'chat', cat: 'chat', hasImage: false, whys: ['chat-deleted'], chatId: c.id, chatCreated: c.createdAt || 0,
+    itemId: c.itemId, itemName: c.itemName, itemKind: c.itemKind, sender: c.ownerUid, senderName: c.ownerName,
+    people: { ownerUid: c.ownerUid, ownerName: c.ownerName, guestUid: c.guestUid, guestName: c.guestName, leftBy: c.leftBy },
+    text: `${c.ownerName} ↔ ${c.guestName} · 메시지 ${msgs.length}개${cut ? ` (앞쪽 ${cut}개는 길어서 빠짐)` : ''}`,
+    messages: lines, image: '', at: c.createdAt || 0, savedAt: serverTimestamp(), savedBy: S.uid,
+  });
+  for (let i = 0; i < snap.docs.length; i += 450) {
+    const b = writeBatch(db);
+    for (const d of snap.docs.slice(i, i + 450)) b.delete(d.ref);
+    await b.commit();
+  }
+  const b = writeBatch(db);
+  b.delete(doc(db, 'chats', c.id));
+  b.delete(doc(db, 'reportedChats', c.id));
+  await b.commit();
+}
+/** 보관함 항목 하나를 보여 줍니다. 사진이면 크게, 대화방이면 대화 기록으로 */
+function showVaultEntry(e) {
+  if (e.cat === 'chat') return vaultChatView(e);
+  if (e.image) return showPhoto(photoUrl('v' + e.id, e.image));
+  dialog({ title: VAULT_CAT[e.cat] || '보관된 내용', body: `<p class="inq-text">${esc(e.text || '(내용 없음)')}</p>` });
+}
+async function openVaultEntry(id) {
+  try {
+    const d = await getDoc(doc(db, 'vault', id));
+    if (!d.exists()) return toast('보관된 내용이 아직 없어요. 신고 직후라면 잠시 뒤 다시 눌러 주세요.');
+    showVaultEntry(vaultFrom(d));
+  } catch { toast('불러오지 못했어요.'); }
+}
+/** 지운 대화방의 기록. 사진은 눌러서 보관함에서 불러와요. */
+function vaultChatView(e) {
+  const p = e.people || {};
+  const nameOf = (uid) => (uid === p.ownerUid ? `${p.ownerName} (글쓴 사람)` : uid === p.guestUid ? `${p.guestName} (말을 건 사람)` : '알 수 없음');
+  const v = document.createElement('div');
+  v.className = 'dialog-bg';
+  v.style.placeItems = 'stretch';
+  v.style.padding = '0';
+  let html = '', prev = null;
+  for (const m of Array.isArray(e.messages) ? e.messages : []) {
+    const day = isoOf(new Date(m.at || 0));
+    if (!prev || isoOf(new Date(prev.at || 0)) !== day) html += `<div class="day"><span>${fullDate(day)}</span></div>`;
+    if (m.type === 'notice') html += `<div class="notice">${esc(m.text)}</div>`;
+    else {
+      if (!prev || prev.sender !== m.sender || prev.type === 'notice') html += `<div class="who">${esc(nameOf(m.sender))}</div>`;
+      const body = m.type === 'image' ? `<div class="bubble"><button type="button" class="text-btn" data-vimg="${esc(m.id)}" style="height:auto;padding:0">사진 보기</button></div>`
+        : m.type === 'meet' ? `<div class="bubble"><span class="meet-label">약속</span>${esc(m.text)}</div>` : `<div class="bubble">${esc(m.text)}</div>`;
+      html += `<div class="msg">${m.masked ? `<div class="masked">${body}<small>운영자가 가린 뒤의 내용</small></div>` : body}<span class="tm">${clock(m.at || 0)}</span></div>`;
+    }
+    prev = m;
+  }
+  v.innerHTML = `<div class="adm-chat"><header class="appbar" style="position:relative"><div class="left"><button class="icon-btn" aria-label="닫기" data-close>${icon('back')}</button></div><h1>지운 대화 기록</h1></header>
+    <div class="adm-chat-head"><p class="caption" style="margin:0 0 6px">${esc(kindLabel(e.itemKind))} '${esc(e.itemName || '')}' · ${esc(e.text)}</p></div>
+    <div class="msgs">${html || '<div class="notice" style="padding-top:40px">메시지가 없었어요.</div>'}</div></div>`;
+  const onKey = (ev) => { if (ev.key === 'Escape') close(); };
+  const close = () => { v.remove(); document.removeEventListener('keydown', onKey); };
+  v.addEventListener('click', (ev) => {
+    if (ev.target.closest('[data-close]')) return close();
+    const b = ev.target.closest('[data-vimg]');
+    if (b) openVaultEntry(vaultMsgId(e.chatId, b.dataset.vimg));
+  });
+  document.addEventListener('keydown', onKey);
+  document.body.appendChild(v);
+}
+
 // ---------- 관리자 ----------
-const adminState = { tab: 'open', q: '' };
+const adminState = { tab: 'open', q: '', chatFilter: 'all', vaultCat: 'all' };
 const ADMIN_CHAT_LIMIT = 300;
 function adminView() {
   let alive = true;
@@ -2029,6 +2336,9 @@ function adminView() {
   let inquiries = [], inqLoaded = false, stats = null, statsLoading = false, oldItems = null, oldLoading = false;
   const items = new Map(); // 목록(최근 150개) 밖의 글: id -> 물건 | null(삭제됨) | 'loading'
   const chats = new Map(); // id -> 대화 | null(볼 수 없음) | 'loading'
+  // 보관함: 불러온 항목, 다음 쪽 시작점, 끝까지 불러왔는지
+  let vaultList = [], vaultLast = null, vaultDone = false, vaultLoading = false, vaultFor = '', vaultErr = '';
+  let chatSel = null; // 전체 대화에서 골라서 지우는 중이면 고른 대화 id (Set)
 
   function start() {
     if (!S.admin || unsubR) return;
@@ -2113,30 +2423,10 @@ function adminView() {
   const activeBans = () => bans.filter((b) => !b.until || b.until > Date.now());
   const banOf = (uid) => activeBans().find((b) => b.uid === uid);
   const stamp = (t) => `${briefMs(t)} ${clock(t)}`;
-  // 경고·제한 단계. 지난 조치 횟수를 보고 다음 단계를 먼저 골라 둡니다.
-  const LEVELS = [['warn', '경고', '제한 없이 경고만 보내요. 본인 앱에 사유가 떠요.'], ['1d', '1일 제한', '24시간 동안 글쓰기와 채팅을 막아요.'],
-    ['7d', '7일 제한', '7일 동안 글쓰기와 채팅을 막아요.'], ['perm', '계속 제한', '운영자가 풀 때까지 막아요.']];
-  const KIND_LABEL = { warn: '경고', '1d': '1일 제한', '7d': '7일 제한', perm: '계속 제한', auto: '자동 24시간 제한', lift: '제한 풀기' };
   const logOf = (uid) => sanc.get(uid) || [];
-  function historyText(uid) {
-    const counts = {};
-    for (const x of logOf(uid)) if (x && x.kind !== 'lift') counts[x.kind] = (counts[x.kind] || 0) + 1;
-    const parts = Object.entries(counts).map(([k, n]) => `${KIND_LABEL[k] || k} ${n}번`);
-    return parts.length ? parts.join(' · ') : '없음';
-  }
-  const nextLevel = (uid) => LEVELS[Math.min(logOf(uid).filter((x) => x && ['warn', '1d', '7d', 'perm'].includes(x.kind)).length, 3)][0];
-  /** 경고나 제한을 기록하고(본인에게 보임), 제한이면 bans 문서도 씁니다. */
-  function applySanction(uid, level, reason) {
-    const entry = { kind: level, reason, at: Date.now(), by: S.uid };
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'sanctions', uid), { log: [...logOf(uid).slice(-49), entry], at: serverTimestamp() });
-    if (level !== 'warn') {
-      const ban = { reason, at: serverTimestamp(), by: S.uid, level };
-      if (level !== 'perm') ban.until = Timestamp.fromMillis(Date.now() + (level === '1d' ? 1 : 7) * DAY_MS);
-      batch.set(doc(db, 'bans', uid), ban);
-    }
-    return batch.commit();
-  }
+  const historyOf = (uid) => historyText(logOf(uid));
+  // 신고된 글·사진은 서버가 신고 직후 보관함에 남겨요. (사진 신고는 detail이 '사진 신고: 메시지 id')
+  const evidenceId = (r) => (r.chatId ? (r.detail.startsWith('사진 신고: ') ? vaultMsgId(r.chatId, r.detail.slice(7).trim()) : '') : r.itemId ? 'i_' + r.itemId : '');
   function liftBan(uid) {
     const batch = writeBatch(db);
     batch.delete(doc(db, 'bans', uid));
@@ -2152,6 +2442,7 @@ function adminView() {
     const acts = [
       item ? ['item', '글 보기'] : null,
       r.chatId ? ['chat', '대화 보기'] : null,
+      evidenceId(r) ? ['evidence', r.chatId ? '신고된 사진 보기' : '보관된 글 보기'] : null,
       item && item.ownerUid === r.targetUid ? ['del', '글 삭제', 'red'] : null,
       ['ban', '경고·제한', 'red'],
       ban ? ['unban', '제한 풀기'] : null,
@@ -2161,8 +2452,8 @@ function adminView() {
       <div class="rep-top"><span class="rep-kind">${r.chatId ? '대화 신고' : '글 신고'}</span><span>${stamp(r.at)}</span></div>
       <div class="rep-title">${esc(r.reason)}</div>
       ${line('물건', itemName)}
-      ${line('신고 대상', `${who(r.targetUid)} · 신고 ${count}건${ban ? (ban.auto ? ' · 자동 제한 중' : ' · 이용 제한 중') : ''}`)}
-      ${line('지난 조치', historyText(r.targetUid))}
+      ${line('신고 대상', `${who(r.targetUid)} · 신고 ${count}건${ban ? (ban.auto ? ' · 자동 제한 중' : !ban.until ? ' · 영구 추방됨' : ' · 이용 제한 중') : ''}`)}
+      ${line('지난 조치', historyOf(r.targetUid))}
       ${line('내용', r.detail)}
       ${r.status === 'done' && r.handledAt ? line('처리', stamp(r.handledAt)) : ''}
       <div class="rep-acts">${acts.map(([a, label, cls]) => `<button class="text-btn ${cls || ''}" data-a="${a}">${label}</button>`).join('')}</div></div>`;
@@ -2171,9 +2462,9 @@ function adminView() {
     return `<div class="rep" data-uid="${esc(b.uid)}">
       <div class="rep-top"><span class="rep-kind">${b.auto ? '<span class="tag-red">자동 제한</span> · 신고 3명' : KIND_LABEL[b.level] || '이용 제한'}</span><span>${stamp(b.at)}</span></div>
       <div class="rep-title">${esc(who(b.uid))}</div>
-      ${line('사유', b.reason)}${line('기간', b.until ? `${stamp(b.until)}까지` : '운영자가 풀 때까지')}
-      ${line('받은 신고', reports.filter((x) => x.targetUid === b.uid).length + '건')}${line('지난 조치', historyText(b.uid))}
-      <div class="rep-acts"><button class="text-btn" data-a="unban">제한 풀기</button><button class="text-btn red" data-a="ban">경고·제한</button><button class="text-btn red" data-a="delacct">계정 삭제</button></div></div>`;
+      ${line('사유', b.reason)}${line('기간', b.until ? `${stamp(b.until)}까지` : '운영자가 풀 때까지 (앱 화면을 볼 수 없음)')}
+      ${line('받은 신고', reports.filter((x) => x.targetUid === b.uid).length + '건')}${line('지난 조치', historyOf(b.uid))}
+      <div class="rep-acts"><button class="text-btn" data-a="unban">${b.until ? '제한 풀기' : '추방 풀기'}</button><button class="text-btn red" data-a="ban">경고·제한</button><button class="text-btn red" data-a="delacct">계정 삭제</button></div></div>`;
   }
   // ---------- 관리자: 공지·문의·통계·오래된 글 ----------
   function inquiryCard(q) {
@@ -2283,12 +2574,8 @@ function adminView() {
       const r = (oldItems || []).find((x) => x.id === card.dataset.item);
       if (!r) return;
       if (a === 'old-delete') {
-        const k = await dialog({ title: '글을 삭제할까요?', text: `'${r.name}' 글과 사진을 지워요. 되돌릴 수 없어요.`, actions: [['cancel', '취소', 'muted'], ['del', '삭제', 'danger']] });
-        if (k !== 'del') return;
-        const batch = writeBatch(db);
-        batch.delete(doc(db, 'items', r.id, 'photo', 'main'));
-        batch.delete(doc(db, 'items', r.id));
-        batch.commit().then(() => toast('삭제했어요.')).catch(fail('삭제하지 못했어요.'));
+        const k = await dialog({ title: '글을 삭제할까요?', text: `'${r.name}' 글과 사진을 지워요. 내용과 사진은 운영자 보관함에 남아요.`, actions: [['cancel', '취소', 'muted'], ['del', '삭제', 'danger']] });
+        if (k !== 'del' || !(await adminDeleteItem(r))) return;
       } else {
         updateDoc(doc(db, 'items', r.id), { status: 'resolved', resolvedAt: Date.now(), updatedAt: serverTimestamp() })
           .then(() => toast('해결됨으로 표시했어요.')).catch(fail('바꾸지 못했어요.'));
@@ -2323,23 +2610,149 @@ function adminView() {
 
   function chatCard(c) {
     const tags = [reported.has(c.id) ? '<span class="tag-red">신고됨</span>' : '', c.blockedBy ? '차단됨' : '',
-      c.leftBy.length ? '나간 사람 있음' : '', banOf(c.ownerUid) || banOf(c.guestUid) ? '이용 제한 계정' : ''].filter(Boolean);
-    return `<div class="rep rep-chat" data-chat="${esc(c.id)}" role="button" tabindex="0">
+      c.leftBy.length === 2 ? '둘 다 나감' : c.leftBy.length ? '한 명이 나감' : '', banOf(c.ownerUid) || banOf(c.guestUid) ? '이용 제한 계정' : ''].filter(Boolean);
+    const on = chatSel && chatSel.has(c.id);
+    return `<div class="rep rep-chat ${chatSel ? 'pickrow' : ''} ${on ? 'picked' : ''}" data-chat="${esc(c.id)}" role="${chatSel ? 'checkbox' : 'button'}" ${chatSel ? `aria-checked="${on}"` : ''} tabindex="0">
+      ${chatSel ? `<span class="pick ${on ? 'on' : ''}" aria-hidden="true"></span>` : ''}<div class="grow">
       <div class="rep-top"><span class="rep-kind">${kindLabel(c.itemKind)} · ${esc(c.itemName)}</span><span>${c.lastText ? stamp(c.lastAt) : ''}</span></div>
       <div class="rep-title">${esc(c.ownerName)} ↔ ${esc(c.guestName)}</div>
       <div class="ln">${esc(c.lastText || '아직 메시지가 없어요.')}</div>
-      ${tags.length ? `<div class="ln">${tags.join(' · ')}</div>` : ''}</div>`;
+      ${tags.length ? `<div class="ln">${tags.join(' · ')}</div>` : ''}</div></div>`;
+  }
+  /** 전체 대화 탭에서 지금 보이는 대화 (검색어와 '나간 대화' 거르기) */
+  function shownChats() {
+    const q = adminState.q.trim().toLowerCase();
+    let list = adminState.chatFilter === 'left' ? allChats.filter((c) => c.leftBy.length) : allChats;
+    if (q) list = list.filter((c) => [c.itemName, c.ownerName, c.guestName, c.lastText].some((s) => s.toLowerCase().includes(q)));
+    return list;
+  }
+  function chatsHtml() {
+    if (!chatsLoaded) return '<div class="empty-big">불러오는 중…</div>';
+    const list = shownChats();
+    const left = allChats.filter((c) => c.leftBy.length).length;
+    const tools = chatSel ? '' : `<div class="adm-filter"><button type="button" class="${adminState.chatFilter === 'all' ? 'on' : ''}" data-cf="all">전체 ${allChats.length}</button><button type="button" class="${adminState.chatFilter === 'left' ? 'on' : ''}" data-cf="left">나간 대화 ${left}</button>
+      <span class="grow"></span>${allChats.length ? '<button type="button" class="text-btn" data-chsel>골라서 지우기</button>' : ''}</div>`;
+    const empty = adminState.q.trim() ? `'${esc(adminState.q.trim())}'에 맞는 대화가 없어요.` : adminState.chatFilter === 'left' ? '나간 사람이 있는 대화가 없어요.' : '아직 대화가 없어요.';
+    const bar = chatSel ? `<div class="sel-bar page-sel"><span>${chatSel.size}개 선택</span><span class="grow"></span>
+      <button type="button" class="text-btn" data-chs="all">${list.length && list.every((c) => chatSel.has(c.id)) ? '모두 풀기' : '모두 선택'}</button><button type="button" class="text-btn red" data-chs="delete">지우기</button><button type="button" class="text-btn" data-chs="cancel" style="color:var(--text2)">취소</button></div>` : '';
+    return tools + (list.length ? list.map(chatCard).join('') : `<div class="empty-big">${empty}</div>`) + bar;
+  }
+  async function deleteChats() {
+    const list = allChats.filter((c) => chatSel && chatSel.has(c.id));
+    if (!list.length) return toast('지울 대화를 먼저 골라 주세요.');
+    const active = list.filter((c) => !c.leftBy.length).length;
+    const k = await dialog({
+      title: `대화 ${list.length}개를 지울까요?`,
+      text: `대화방과 메시지가 두 사람의 목록에서 사라져요. 사진과 대화 내용은 운영자 보관함에 남아요.${active ? ` 아직 아무도 나가지 않은 대화가 ${active}개 있어요.` : ''}`,
+      actions: [['cancel', '취소', 'muted'], ['ok', '지우기', 'danger']],
+    });
+    if (k !== 'ok') return;
+    toast('지우는 중이에요…');
+    let n = 0;
+    for (const c of list) {
+      try { await adminDeleteChat(c); n++; chatSel.delete(c.id); } catch { /* 아래에서 알림 */ }
+    }
+    toast(n === list.length ? `대화 ${n}개를 지웠어요. 보관함에 남아 있어요.` : `${list.length}개 중 ${n}개만 지웠어요. 잠시 뒤 다시 해 주세요.`);
+    if (n === list.length) chatSel = null;
+    render();
+  }
+
+  // ---------- 관리자: 보관함 ----------
+  const VAULT_TABS = [['all', '전체'], ['photo', '사진'], ['message', '메시지'], ['item', '글'], ['chat', '대화방'], ['live', '지금 있는 모든 사진']];
+  async function loadVault(more = false) {
+    if (vaultLoading) return;
+    const cat = adminState.vaultCat;
+    vaultLoading = true;
+    vaultFor = cat;
+    const size = cat === 'live' ? 18 : 24;
+    const after = more && vaultLast ? [startAfter(vaultLast)] : [];
+    try {
+      const vc = collection(db, 'vault');
+      const q = cat === 'live' ? query(collectionGroup(db, 'messages'), where('type', '==', 'image'), orderBy('at', 'desc'), ...after, limit(size))
+        : cat === 'photo' ? query(vc, where('hasImage', '==', true), orderBy('savedAt', 'desc'), ...after, limit(size))
+          : cat === 'all' ? query(vc, orderBy('savedAt', 'desc'), ...after, limit(size))
+            : query(vc, where('cat', '==', cat), orderBy('savedAt', 'desc'), ...after, limit(size));
+      const snap = await getDocs(q);
+      if (adminState.vaultCat !== cat) { vaultLoading = false; return; }
+      const rows = snap.docs.map((d) => (cat === 'live' ? { ...messageFrom(d), chatId: d.ref.parent.parent.id } : vaultFrom(d)));
+      vaultList = more ? vaultList.concat(rows) : rows;
+      if (snap.docs.length) vaultLast = snap.docs[snap.docs.length - 1];
+      vaultDone = snap.docs.length < size;
+      vaultErr = '';
+    } catch (e) {
+      vaultErr = e && e.code === 'failed-precondition' ? '보관함 목록을 준비하는 중이에요. 몇 분 뒤 다시 열어 주세요.' : '보관함을 불러오지 못했어요.';
+    }
+    vaultLoading = false;
+    render();
+  }
+  function resetVault() { vaultList = []; vaultLast = null; vaultDone = false; vaultFor = ''; vaultErr = ''; }
+  function vaultCard(e) {
+    const whys = e.whys.map((w) => VAULT_WHY[w] || w).join(' · ');
+    const url = e.image ? photoUrl('v' + e.id, e.image) : '';
+    const acts = [
+      e.cat === 'chat' ? ['v-chat', '대화 기록 보기'] : null,
+      e.chatId && e.cat !== 'chat' ? ['v-open', '대화 보기'] : null,
+      e.cat === 'item' && findItem(e.itemId) ? ['v-item', '글 보기'] : null,
+      ['v-del', '보관함에서 지우기', 'red'],
+    ].filter(Boolean);
+    const whoLabel = e.cat === 'item' ? '올린 사람' : '보낸 사람';
+    const body = e.cat === 'chat' ? line('물건', e.itemName)
+      : `${line('물건', e.itemName)}${line(whoLabel, `${e.senderName || '이름 모름'} (${String(e.sender || '').slice(0, 6)})`)}${e.at ? line(e.cat === 'item' ? '올린 때' : '보낸 때', stamp(e.at)) : ''}`;
+    const text = e.cat === 'chat' || (e.kind === 'image' && !e.text) ? '' : e.text;
+    return `<div class="rep" data-v="${esc(e.id)}">
+      <div class="rep-top"><span class="rep-kind">${VAULT_CAT[e.cat] || '기록'}${whys ? ' · ' + esc(whys) : ''}</span><span>${e.savedAt ? stamp(e.savedAt) + ' 보관' : ''}</span></div>
+      ${e.cat === 'chat' ? `<div class="rep-title">${esc(e.text)}</div>` : ''}
+      ${url ? `<img class="v-img" src="${url}" alt="보관된 사진" data-photo="${url}">` : ''}
+      ${body}${text ? `<p class="inq-text">${esc(text)}</p>` : ''}
+      <div class="rep-acts">${acts.map(([a, label, cls]) => `<button class="text-btn ${cls || ''}" data-a="${a}">${label}</button>`).join('')}</div></div>`;
+  }
+  function vaultHtml() {
+    const cat = adminState.vaultCat;
+    if (vaultFor !== cat && !vaultLoading) loadVault();
+    const tabs = `<div class="adm-filter">${VAULT_TABS.map(([k, label]) => `<button type="button" class="${cat === k ? 'on' : ''}" data-vc="${k}">${label}</button>`).join('')}</div>`;
+    if (vaultErr) return tabs + `<div class="empty-big">${esc(vaultErr)}</div>`;
+    if (vaultFor !== cat || (vaultLoading && !vaultList.length)) return tabs + '<div class="empty-big">불러오는 중…</div>';
+    const more = vaultDone ? '' : `<div style="text-align:center;padding:12px"><button type="button" class="text-btn" data-vmore>${vaultLoading ? '불러오는 중…' : '더 보기'}</button></div>`;
+    if (cat === 'live') {
+      const itemPhotos = S.items.filter((r) => r.hasPhoto && r.thumb);
+      const chatGrid = vaultList.length ? `<div class="grid">${vaultList.map((m) => { const u = photoUrl('m' + m.id, m.image); return u ? `<img src="${u}" alt="채팅 사진" data-live="${esc(m.chatId)}" data-photo="${u}" title="${esc(stamp(m.at))}">` : ''; }).join('')}</div>` + more
+        : '<div class="empty">채팅에서 주고받은 사진이 없어요.</div>';
+      const itemGrid = itemPhotos.length ? `<div class="grid">${itemPhotos.map((r) => { const u = photoUrl(r.id + r.updatedAt, r.thumb); return `<img src="${u}" alt="${esc(r.name)}" data-litem="${esc(r.id)}" title="${esc(r.name)}">`; }).join('')}</div>`
+        : '<div class="empty">사진이 있는 글이 없어요.</div>';
+      return tabs + `<div class="section-h">채팅 사진 (최근 순서)</div><div class="section">${chatGrid}</div>
+        <div class="section-h">글 사진 (최근 글 ${ITEM_LIMIT}개 중)</div><div class="section">${itemGrid}</div>`;
+    }
+    const empty = { all: '보관된 기록이 없어요.', photo: '보관된 사진이 없어요.', message: '보관된 메시지가 없어요.', item: '보관된 글이 없어요.', chat: '지운 대화방이 없어요.' }[cat];
+    return tabs + (vaultList.length ? vaultList.map(vaultCard).join('') + more : `<div class="empty-big">${empty}</div>`);
+  }
+  async function vaultAction(a, card) {
+    const e = vaultList.find((x) => x.id === card.dataset.v);
+    if (!e) return;
+    if (a === 'v-chat') return vaultChatView(e);
+    if (a === 'v-open') return adminChat(e.chatId, '', null);
+    if (a === 'v-item') { location.hash = '#/item/' + safeId(e.itemId); return; }
+    if (a === 'v-del') {
+      const k = await dialog({ title: '보관함에서 지울까요?', text: '이 기록은 운영자도 더 이상 볼 수 없게 돼요. 되돌릴 수 없어요.', actions: [['cancel', '취소', 'muted'], ['ok', '지우기', 'danger']] });
+      if (k !== 'ok') return;
+      try {
+        await deleteDoc(doc(db, 'vault', e.id));
+        vaultList = vaultList.filter((x) => x.id !== e.id);
+        toast('보관함에서 지웠어요.');
+        render();
+      } catch { toast('지우지 못했어요.'); }
+    }
   }
 
   const CAPTIONS = {
     open: '신고된 글과 대화를 확인하고 처리해요.',
     done: '처리를 마친 신고예요. 다시 열 수 있어요.',
-    chats: `모든 대화를 읽기 전용으로 볼 수 있어요. 최근 대화 ${ADMIN_CHAT_LIMIT}개까지 보여요.`,
-    bans: '지금 제한 중인 계정이에요. 기간이 끝나면 저절로 풀려요. 서로 다른 3명이 대화를 신고한 계정은 24시간 자동으로 멈추니 확인해 주세요.',
+    chats: `모든 대화를 볼 수 있어요. 가리거나 지운 메시지도 원래 내용이 보여요. 최근 대화 ${ADMIN_CHAT_LIMIT}개까지 보여요.`,
+    bans: '지금 제한 중인 계정이에요. 기간이 끝나면 저절로 풀려요. 영구 추방된 계정은 앱 화면을 볼 수 없어요. 서로 다른 3명이 대화를 신고한 계정은 24시간 자동으로 멈추니 확인해 주세요.',
     inq: '학생이 보낸 문의예요. 답하면 휴대폰 앱으로 알림이 가요.',
     notice: '앱 맨 위에 보이는 공지예요. 약관을 바꿀 때는 7일 전에 올려 주세요.',
     stats: '서비스 사용 현황이에요.',
     old: `올린 지 ${OLD_DAYS}일이 지난 찾는 중·보관 중 글이에요.`,
+    vault: '가리거나 지운 메시지·사진, 지운 글과 대화방, 신고된 글과 사진의 원래 내용이에요. 운영자만 볼 수 있고, 여기서 지우기 전까지 남아요.',
   };
   function render() {
     if (!alive) return;
@@ -2361,22 +2774,27 @@ function adminView() {
         <div id="adm-list"></div></div>`;
       $('#adm-q').value = adminState.q;
       $('#adm-q').oninput = (e) => { adminState.q = e.target.value; render(); };
-      $('#adm-tabs').onclick = (e) => { const b = e.target.closest('[data-t]'); if (b) { adminState.tab = b.dataset.t; render(); } };
+      $('#adm-tabs').onclick = (e) => {
+        const b = e.target.closest('[data-t]');
+        if (!b) return;
+        adminState.tab = b.dataset.t;
+        chatSel = null;
+        if (b.dataset.t === 'vault') resetVault(); // 보관함은 열 때마다 새로 불러와요.
+        render();
+      };
       built = true;
     }
     const open = reports.filter((r) => r.status === 'open'), done = reports.filter((r) => r.status === 'done');
     const inqOpen = inquiries.filter((q) => q.status === 'open').length;
     const tabs = [['open', `처리할 신고 ${open.length}`], ['done', `처리한 신고 ${done.length}`], ['inq', `문의 ${inqOpen}`],
-      ['chats', `전체 대화 ${allChats.length}`], ['bans', `이용 제한 ${activeBans().length}`], ['notice', '공지'], ['stats', '통계'], ['old', '오래된 글']];
+      ['chats', `전체 대화 ${allChats.length}`], ['bans', `이용 제한 ${activeBans().length}`], ['vault', '보관함'], ['notice', '공지'], ['stats', '통계'], ['old', '오래된 글']];
     const t = adminState.tab;
+    document.body.classList.toggle('picking', t === 'chats' && !!chatSel);
     let body;
     if (problem) body = `<div class="empty-big">${esc(problem)}</div>`;
-    else if (t === 'chats') {
-      const q = adminState.q.trim().toLowerCase();
-      const list = q ? allChats.filter((c) => [c.itemName, c.ownerName, c.guestName, c.lastText].some((s) => s.toLowerCase().includes(q))) : allChats;
-      body = !chatsLoaded ? '<div class="empty-big">불러오는 중…</div>'
-        : list.length ? list.map(chatCard).join('') : `<div class="empty-big">${q ? `'${esc(adminState.q.trim())}'에 맞는 대화가 없어요.` : '아직 대화가 없어요.'}</div>`;
-    } else if (t === 'inq') {
+    else if (t === 'chats') body = chatsHtml();
+    else if (t === 'vault') body = vaultHtml();
+    else if (t === 'inq') {
       body = !inqLoaded ? '<div class="empty-big">불러오는 중…</div>' : inquiries.length ? inquiries.map(inquiryCard).join('') : '<div class="empty-big">문의가 없어요.</div>';
     } else if (t === 'notice') {
       body = $('#adm-notice') ? null : noticeHtml(); // 쓰는 중인 글이 지워지지 않게
@@ -2395,7 +2813,7 @@ function adminView() {
       body = list.length ? list.map(reportCard).join('') : `<div class="empty-big">${t === 'open' ? '처리할 신고가 없어요.' : '처리한 신고가 없어요.'}</div>`;
     }
     $('#adm-tabs').innerHTML = tabs.map(([k, label]) => `<button class="chip ${t === k ? 'on' : ''}" data-t="${k}">${label}</button>`).join('');
-    $('#adm-cap').textContent = CAPTIONS[t] || '';
+    $('#adm-cap').textContent = t === 'chats' && chatSel ? '지울 대화를 고르세요. 사진과 대화 내용은 보관함에 남아요.' : CAPTIONS[t] || '';
     $('#adm-search').hidden = t !== 'chats';
     if (body !== null) $('#adm-list').innerHTML = body;
     const nn = $('#adm-notice-now');
@@ -2408,62 +2826,75 @@ function adminView() {
     if (e.key === 'Enter' && e.target.matches && e.target.matches('.rep-chat')) e.target.click();
   }
   async function onClick(e) {
+    if (!S.admin) return;
+    // 전체 대화: 거르기, 골라서 지우기
+    const cf = e.target.closest('[data-cf]');
+    if (cf) { adminState.chatFilter = cf.dataset.cf; return render(); }
+    if (e.target.closest('[data-chsel]')) { chatSel = new Set(); return render(); }
+    const chs = e.target.closest('[data-chs]');
+    if (chs) {
+      if (chs.dataset.chs === 'cancel') chatSel = null;
+      else if (chs.dataset.chs === 'all') {
+        const list = shownChats();
+        if (list.every((c) => chatSel.has(c.id))) list.forEach((c) => chatSel.delete(c.id)); else list.forEach((c) => chatSel.add(c.id));
+      } else if (chs.dataset.chs === 'delete') return deleteChats();
+      return render();
+    }
     const chatCardEl = e.target.closest('.rep-chat');
-    if (chatCardEl && S.admin) {
+    if (chatCardEl) {
       const id = chatCardEl.dataset.chat;
+      if (chatSel) {
+        if (chatSel.has(id)) chatSel.delete(id); else chatSel.add(id);
+        return render();
+      }
       const r = reports.find((x) => x.chatId === id);
       return adminChat(id, r ? r.targetUid : '', chats.get(id));
     }
-    if (S.admin) {
-      const nb = e.target.closest('[data-n]');
-      if (nb) return noticeAction(nb.dataset.n);
-      if (e.target.closest('[data-s]')) { stats = null; loadStats(); return render(); }
-      if (e.target.closest('[data-old-all]')) return resolveAllOld();
+    // 보관함
+    const vc = e.target.closest('[data-vc]');
+    if (vc) { adminState.vaultCat = vc.dataset.vc; resetVault(); return render(); }
+    if (e.target.closest('[data-vmore]')) return loadVault(true);
+    const live = e.target.closest('img[data-live]');
+    if (live) return showPhoto(live.dataset.photo, { label: '이 대화 보기', run: () => adminChat(live.dataset.live, '', chats.get(live.dataset.live)) });
+    const litem = e.target.closest('img[data-litem]');
+    if (litem) {
+      const r = findItem(litem.dataset.litem);
+      try {
+        const d = await getDoc(doc(db, 'items', litem.dataset.litem, 'photo', 'main'));
+        const data = d.exists() ? d.data().data : '';
+        showPhoto(isB64(data) ? photoUrl('full' + litem.dataset.litem, data) : litem.src, { label: '글 보기', run: () => { location.hash = '#/item/' + safeId(litem.dataset.litem); } });
+      } catch { if (r) location.hash = '#/item/' + safeId(r.id); }
+      return;
     }
+    const vimg = e.target.closest('.v-img[data-photo]');
+    if (vimg) return showPhoto(vimg.dataset.photo);
+    const nb = e.target.closest('[data-n]');
+    if (nb) return noticeAction(nb.dataset.n);
+    if (e.target.closest('[data-s]')) { stats = null; loadStats(); return render(); }
+    if (e.target.closest('[data-old-all]')) return resolveAllOld();
     const btn = e.target.closest('.rep [data-a]');
-    if (!btn || !S.admin) return;
+    if (!btn) return;
     const card = btn.closest('.rep'), a = btn.dataset.a;
+    if (card.dataset.v) return vaultAction(a, card);
     if (card.dataset.inq || card.dataset.item) return extraAction(a, card);
     if (a === 'delacct') return adminDeleteAccount(card.dataset.uid);
     const r = reports.find((x) => x.id === card.dataset.id);
     const uid = r ? r.targetUid : card.dataset.uid;
     if (a === 'item') location.hash = '#/item/' + safeId(r.itemId);
     else if (a === 'chat') adminChat(r.chatId, r.targetUid, chatOf(r.chatId));
+    else if (a === 'evidence') openVaultEntry(evidenceId(r));
     else if (a === 'del') {
       const item = itemOf(r.itemId);
       if (!item) return;
-      const k = await dialog({ title: '글을 삭제할까요?', text: `'${item.name}' 글과 사진을 지웁니다. 되돌릴 수 없어요.`, actions: [['cancel', '취소', 'muted'], ['del', '삭제', 'danger']] });
+      const k = await dialog({ title: '글을 삭제할까요?', text: `'${item.name}' 글과 사진을 지워요. 내용과 사진은 운영자 보관함에 남아요.`, actions: [['cancel', '취소', 'muted'], ['del', '삭제', 'danger']] });
       if (k !== 'del') return;
-      const batch = writeBatch(db);
-      batch.delete(doc(db, 'items', item.id, 'photo', 'main'));
-      batch.delete(doc(db, 'items', item.id));
-      batch.commit().then(() => { items.set(item.id, null); toast('글을 삭제했어요.'); render(); }).catch(fail('삭제하지 못했어요.'));
+      if (await adminDeleteItem(item)) { items.set(item.id, null); render(); }
     } else if (a === 'ban') {
-      if (uid === S.uid) return toast('내 계정은 제한할 수 없어요.');
-      let reason = '', level = '';
-      const suggest = nextLevel(uid);
-      const body = `<p>${esc(who(uid))} · 지난 조치: ${esc(historyText(uid))}</p>
-        <div class="opts">${LEVELS.map(([v, label, desc]) => `<label class="opt"><input type="radio" name="lvl" value="${v}"${v === suggest ? ' checked' : ''}><span>${label}${v === suggest ? ' (다음 단계)' : ''}<small class="opt-sub">${desc}</small></span></label>`).join('')}</div>
-        <label class="l" for="ban-in">사유 (본인에게 보여요)</label><input class="input" id="ban-in" maxlength="100">`;
-      const k = await dialog({
-        title: '경고하거나 이용을 제한할까요?', body,
-        actions: [['cancel', '취소', 'muted'], ['ok', '보내기', 'danger']],
-        onOpen: {
-          init: (bg) => { bg.querySelector('#ban-in').value = r ? r.reason : ''; },
-          validate: (bg) => {
-            const c = bg.querySelector('input[name=lvl]:checked');
-            if (!c) { toast('단계를 골라 주세요.'); return false; }
-            level = c.value;
-            reason = bg.querySelector('#ban-in').value.trim();
-            if (!reason) { toast('사유를 적어 주세요.'); return false; }
-            return true;
-          },
-        },
-      });
-      if (k === 'ok') applySanction(uid, level, reason).then(() => toast(level === 'warn' ? '경고를 보냈어요.' : '이용을 제한했어요.')).catch(fail('처리하지 못했어요.'));
+      sanctionDialog(uid, who(uid), { reason: r ? r.reason : '' });
     } else if (a === 'unban') {
-      const k = await dialog({ text: `${who(uid)} 계정의 이용 제한을 풀까요?`, actions: [['cancel', '취소', 'muted'], ['ok', '풀기']] });
-      if (k === 'ok') liftBan(uid).then(() => toast('제한을 풀었어요.')).catch(fail('풀지 못했어요.'));
+      const b = banOf(uid);
+      const k = await dialog({ text: `${who(uid)} 계정의 ${b && !b.until ? '영구 추방' : '이용 제한'}을 풀까요?`, actions: [['cancel', '취소', 'muted'], ['ok', '풀기']] });
+      if (k === 'ok') liftBan(uid).then(() => toast('풀었어요.')).catch(fail('풀지 못했어요.'));
     } else if (a === 'done' || a === 'reopen') {
       updateDoc(doc(db, 'abuseReports', r.id), { status: a === 'done' ? 'done' : 'open', handledAt: serverTimestamp(), handledBy: S.uid })
         .then(() => toast(a === 'done' ? '처리한 신고로 옮겼어요.' : '처리할 신고로 옮겼어요.')).catch(fail('바꾸지 못했어요.'));
@@ -2471,14 +2902,15 @@ function adminView() {
   }
 
   render();
-  return { refresh: render, cleanup: () => { alive = false; stop(); view.removeEventListener('click', onClick); view.removeEventListener('keydown', onKey); } };
+  return { refresh: render, cleanup: () => { alive = false; stop(); document.body.classList.remove('picking'); view.removeEventListener('click', onClick); view.removeEventListener('keydown', onKey); } };
 }
 
 /** 대화를 보여 줍니다. 새 메시지가 오면 바로 보이고, 관리자는 메시지를 가리거나 골라서 지울 수 있어요. */
 async function adminChat(chatId, targetUid, known) {
-  let unsubMsgs = null, list = [], selecting = false;
+  let unsubMsgs = null, unsubVault = null, list = [], selecting = false;
   const selected = new Set();
   const byId = new Map();
+  let originals = new Map(); // 메시지 id -> 보관함에 남은 원래 내용 (가리거나 지운 메시지)
   const v = document.createElement('div');
   v.className = 'dialog-bg';
   v.style.placeItems = 'stretch';
@@ -2490,7 +2922,7 @@ async function adminChat(chatId, targetUid, known) {
     <div class="msgs" id="adm-msgs"><div class="notice" style="padding-top:40px">불러오는 중…</div></div>
     <div class="sel-bar" id="adm-selbar" hidden><span id="adm-selcount">0개 선택</span><span class="grow"></span>
       <button type="button" class="text-btn red" data-sel="mask">가리기</button><button type="button" class="text-btn red" data-sel="delete">지우기</button><button type="button" class="text-btn" data-sel="cancel" style="color:var(--text2)">취소</button></div></div>`;
-  const close = () => { if (unsubMsgs) unsubMsgs(); v.remove(); document.removeEventListener('keydown', onKey); };
+  const close = () => { if (unsubMsgs) unsubMsgs(); if (unsubVault) unsubVault(); v.remove(); document.removeEventListener('keydown', onKey); };
   const onKey = (e) => { if (e.key === 'Escape') { if (selecting) setSelecting(false); else close(); } };
   const lastId = () => (list.length ? list[list.length - 1].id : '');
   function setSelecting(on) {
@@ -2557,19 +2989,38 @@ async function adminChat(chatId, targetUid, known) {
   const name = (uid) => (uid === chat.ownerUid ? chat.ownerName + ' (글쓴 사람)' : uid === chat.guestUid ? chat.guestName + ' (말을 건 사람)' : '알 수 없음') + (uid && uid === targetUid ? ' · 신고 대상' : '');
   $('#adm-chat-sub', v).textContent = `${kindLabel(chat.itemKind)} '${chat.itemName}' · ${chat.ownerName} ↔ ${chat.guestName}${chat.blockedBy ? ' · 차단됨' : ''}`;
 
+  /** 운영자에게는 가린 메시지의 원래 내용과 지운 메시지도 보여 줍니다. (보관함에 남은 것) */
+  function adminBody(m) {
+    const orig = originals.get(m.id);
+    if (m.gone) {
+      return `<div class="masked">${messageBody({ ...m, masked: false, hidden: false }, true)}<small><span class="tag-red">지운 메시지</span> · 학생에게는 보이지 않아요</small></div>`;
+    }
+    if (m.masked && orig) {
+      const o = { ...m, id: m.id + '_o', type: orig.kind || m.type, text: orig.text, image: orig.image, masked: false, hidden: false };
+      return `<div class="masked">${messageBody(o, true)}<small><span class="tag-red">가린 메시지</span> · 학생에게는 '운영자가 가렸어요'로 보여요</small></div>`;
+    }
+    return messageBody(m, true);
+  }
   function renderBox() {
     const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    // 지운 메시지(보관함에만 남음)를 원래 자리에 끼워 넣습니다.
+    const live = new Set(list.map((m) => m.id));
+    const gone = [...originals.values()].filter((e) => !live.has(e.msgId) && e.whys.some((w) => w === 'deleted' || w === 'account'))
+      .map((e) => ({ id: e.msgId, sender: e.sender || '', type: e.kind || 'text', text: e.text, image: e.image, at: e.at || 0, gone: true }));
+    const all = gone.length ? list.concat(gone).sort((a, b) => a.at - b.at) : list;
     let html = '', prev = null;
-    for (const m of list) {
+    for (const m of all) {
       const day = isoOf(new Date(m.at));
       if (!prev || isoOf(new Date(prev.at)) !== day) html += `<div class="day"><span>${fullDate(day)}</span></div>`;
       const on = selected.has(m.id);
-      const pick = selecting ? `<span class="pick ${on ? 'on' : ''}" aria-hidden="true"></span>` : '';
-      const cls = selecting ? `selectable ${on ? 'picked' : ''}` : '';
-      if (m.type === 'notice') html += `<div class="notice ${cls}" data-mid="${esc(m.id)}">${pick}${esc(m.text)}</div>`;
+      const pickable = selecting && !m.gone;
+      const pick = pickable ? `<span class="pick ${on ? 'on' : ''}" aria-hidden="true"></span>` : '';
+      const cls = pickable ? `selectable ${on ? 'picked' : ''}` : '';
+      const mid = m.gone ? '' : `data-mid="${esc(m.id)}"`;
+      if (m.type === 'notice') html += `<div class="notice ${cls}" ${mid}>${pick}${esc(m.text)}${m.gone ? ' (지운 안내)' : ''}</div>`;
       else {
         if (!prev || prev.sender !== m.sender || prev.type === 'notice') html += `<div class="who ${m.sender === targetUid ? 'target' : ''}">${esc(name(m.sender))}</div>`;
-        html += `<div class="msg ${cls}" data-mid="${esc(m.id)}">${pick}${messageBody(m, true)}<span class="tm">${clock(m.at)}</span>${selecting ? '' : `<button class="mask-btn" data-mask="${esc(m.id)}">가리기</button>`}</div>`;
+        html += `<div class="msg ${cls}" ${mid}>${pick}${adminBody(m)}<span class="tm">${clock(m.at)}</span>${selecting || m.gone ? '' : `<button class="mask-btn" data-mask="${esc(m.id)}">가리기</button>`}</div>`;
       }
       prev = m;
     }
@@ -2583,20 +3034,30 @@ async function adminChat(chatId, targetUid, known) {
   unsubMsgs = onSnapshot(query(collection(db, 'chats', chatId, 'messages'), orderBy('at', 'asc'), limitToLast(300)), (snap) => {
     byId.clear();
     list = snap.docs.map((d) => {
-      const x = d.data({ serverTimestamps: 'estimate' });
-      const m = { id: d.id, sender: x.sender || '', type: x.type || 'text', text: x.text || '', image: x.image || '', at: ms(x.at), masked: x.masked === true, hidden: x.hidden === true };
+      const m = messageFrom(d);
       byId.set(m.id, m);
       return m;
     });
     for (const id of [...selected]) if (!byId.has(id)) selected.delete(id);
     renderBox();
   }, failed);
+  // 같은 id로 다시 만든 대화방이면 예전 대화방의 기록은 빼요.
+  unsubVault = onSnapshot(query(collection(db, 'vault'), where('chatId', '==', chatId)), (snap) => {
+    originals = new Map();
+    for (const d of snap.docs) {
+      const e = vaultFrom(d);
+      if (e.cat === 'chat' || !e.msgId || (e.chatCreated && chat.createdAt && e.chatCreated !== chat.createdAt)) continue;
+      originals.set(e.msgId, e);
+    }
+    renderBox();
+  }, () => {});
 }
 
 /** 관리자가 고른 메시지를 지웁니다. 지운 메시지는 대화에서 완전히 사라져요. */
 async function deleteMessages(chat, picked, all) {
-  const k = await dialog({ title: `메시지 ${picked.length}개를 지울까요?`, text: '대화에서 완전히 사라지고 되돌릴 수 없어요.', actions: [['cancel', '취소', 'muted'], ['ok', '지우기', 'danger']] });
+  const k = await dialog({ title: `메시지 ${picked.length}개를 지울까요?`, text: '두 사람의 대화에서 사라져요. 원래 내용은 운영자 보관함에 남아서 운영자는 계속 볼 수 있어요.', actions: [['cancel', '취소', 'muted'], ['ok', '지우기', 'danger']] });
   if (k !== 'ok') return false;
+  try { await archiveMessages(chat, picked, 'deleted'); } catch { toast('보관함에 남기지 못해서 지우지 않았어요.'); return false; }
   const ids = new Set(picked.map((m) => m.id));
   const batch = writeBatch(db);
   for (const m of picked) batch.delete(doc(db, 'chats', chat.id, 'messages', m.id));
@@ -2649,11 +3110,12 @@ async function maskAll(chat, list, lastId, kind, confirmed = false) {
   if (!changes.length) { toast(kind === 'all' ? '가릴 메시지가 없어요.' : '욕설을 찾지 못했어요.'); return false; }
   const k = confirmed ? 'ok' : await dialog({
     title: kind === 'all' ? '대화 전체를 가릴까요?' : '욕설을 모두 가릴까요?',
-    text: kind === 'all' ? `메시지 ${changes.length}개를 모두 가려요. 사진도 지워져요. 되돌릴 수 없어요.`
-      : `욕설이 들어간 메시지 ${changes.length}개에서 욕설 부분을 가려요. 되돌릴 수 없어요.`,
+    text: kind === 'all' ? `메시지 ${changes.length}개를 모두 가려요. 학생들에게는 사진도 보이지 않아요. 원래 내용은 운영자 보관함에 남아요.`
+      : `욕설이 들어간 메시지 ${changes.length}개에서 욕설 부분을 가려요. 원래 내용은 운영자 보관함에 남아요.`,
     actions: [['cancel', '취소', 'muted'], ['ok', '가리기', 'danger']],
   });
   if (k !== 'ok') return false;
+  try { await archiveMessages(chat, changes.map((c) => c.m), 'masked'); } catch { toast('보관함에 남기지 못해서 가리지 않았어요.'); return false; }
   const batch = writeBatch(db);
   for (const { m, data } of changes) {
     batch.update(doc(db, 'chats', chat.id, 'messages', m.id), { ...data, masked: true, maskedAt: serverTimestamp(), maskedBy: S.uid });
@@ -2670,10 +3132,11 @@ async function maskAll(chat, list, lastId, kind, confirmed = false) {
   }
 }
 
-/** 관리자가 메시지의 일부(또는 전부)를 가립니다. 원래 내용은 서버에서 지워져요. */
+/** 관리자가 메시지의 일부(또는 전부)를 가립니다. 학생에게는 가린 내용만 보이고, 원래 내용은 운영자 보관함에 남아요. */
 async function maskMessage(chat, m, isLast) {
   const msgRef = doc(db, 'chats', chat.id, 'messages', m.id);
-  const save = (data, lastText) => {
+  const save = async (data, lastText) => {
+    try { await archiveMessages(chat, [m], 'masked'); } catch { toast('보관함에 남기지 못해서 가리지 않았어요.'); return; }
     updateDoc(msgRef, { ...data, masked: true, maskedAt: serverTimestamp(), maskedBy: S.uid })
       .then(() => {
         toast('가렸어요.');
@@ -2682,12 +3145,12 @@ async function maskMessage(chat, m, isLast) {
       .catch(fail('가리지 못했어요.'));
   };
   if (m.type === 'image' && m.image) {
-    const k = await dialog({ title: '사진을 가릴까요?', text: `사진을 지우고 '${MASK_PHOTO_TEXT}'로 바꿔요. 되돌릴 수 없어요.`, actions: [['cancel', '취소', 'muted'], ['ok', '가리기', 'danger']] });
+    const k = await dialog({ title: '사진을 가릴까요?', text: `학생들에게는 사진 대신 '${MASK_PHOTO_TEXT}'가 보여요. 사진은 운영자 보관함에 남아요.`, actions: [['cancel', '취소', 'muted'], ['ok', '가리기', 'danger']] });
     if (k === 'ok') save({ image: '', text: MASK_PHOTO_TEXT }, null);
     return;
   }
   let text = m.text;
-  const body = `<p>'욕설 가리기'로 욕설만 가리거나, 가릴 부분을 드래그해서 고른 뒤 '선택한 부분 가리기'를 누르세요. 저장하면 원래 내용은 지워져요.</p>
+  const body = `<p>'욕설 가리기'로 욕설만 가리거나, 가릴 부분을 드래그해서 고른 뒤 '선택한 부분 가리기'를 누르세요. 학생에게는 가린 내용만 보이고, 원래 내용은 운영자 보관함에 남아요.</p>
     <textarea class="input mask-area" id="mask-text" rows="5" readonly></textarea>
     <div class="mask-tools"><button type="button" class="text-btn" id="mask-sel">선택한 부분 가리기</button>
       <button type="button" class="text-btn" id="mask-auto">욕설 가리기</button>
