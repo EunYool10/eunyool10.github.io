@@ -1,9 +1,12 @@
-// 설치 페이지: 기기 감지, 탭, 첫 화면 버튼, APK 정보, 앱 설치 버튼
+// 설치 페이지: 기기 감지, 탭, 첫 화면 버튼, PC용 QR 코드, APK 정보, 앱 설치 버튼
 (function () {
   var APK = 'apk/changui-lostfound-2.2.2.apk';
   var ua = navigator.userAgent || '';
   var isIOS = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  var os = /Android/i.test(ua) ? 'android' : isIOS ? 'web' : /Mac/i.test(ua) ? 'mac' : /Windows/i.test(ua) ? 'windows' : 'web';
+  var isAndroid = /Android/i.test(ua);
+  var os = isAndroid ? 'android' : isIOS ? 'web' : /Mac/i.test(ua) ? 'mac' : /Windows/i.test(ua) ? 'windows' : 'web';
+  // 휴대폰이 아니면 QR 코드로 휴대폰에서 받을 수 있게 보여 준다
+  var phone = isAndroid || isIOS || /Mobi/i.test(ua);
 
   // 설치 탭
   var tabs = document.querySelectorAll('.tabs button');
@@ -31,32 +34,44 @@
     // 지금 보고 있는 기기는 첫 화면 버튼이 이미 맡으므로 '다른 기기'에서 뺀다
     if (a.dataset.os === os) a.hidden = true;
   });
+  if (!phone) document.querySelectorAll('.pc-only').forEach(function (e) { e.hidden = false; });
 
   // 첫 화면: 이 기기에서 바로 할 일
   var main = document.getElementById('cta-main');
-  var forText = document.getElementById('get-for');
-  var factK = document.getElementById('fact-k');
-  var factV = document.getElementById('fact-v');
+  var sub = document.getElementById('cta-sub');
+  var meta = document.getElementById('meta');
+  // 첫 화면 버튼 아래 한 줄: 버전 · 이 기기에서 쓰는 방법 · 무료
+  function setMeta(how) {
+    meta.innerHTML = '';
+    ['최신 버전 2.2.2'].concat(how, ['무료']).forEach(function (s) {
+      var e = document.createElement('span');
+      if (s === 'APK') { e.className = 'apk-size'; s = '2.2MB'; }
+      e.textContent = s;
+      meta.appendChild(e);
+    });
+  }
   if (os === 'android') {
-    forText.textContent = 'Android 휴대폰으로 보고 있어요';
     main.textContent = 'Android 앱 받기';
     main.href = APK;
     main.setAttribute('download', '');
+    setMeta(['Android 6.0 이상', 'APK']);
   } else if (os === 'windows' || os === 'mac') {
     var name = os === 'mac' ? 'Mac' : 'Windows';
-    forText.textContent = name + (os === 'mac' ? '으로' : '로') + ' 보고 있어요';
     main.textContent = name + '에 설치하기';
     main.href = '#install';
-    factK.textContent = name;
-    factV.textContent = (os === 'mac' ? 'Chrome · Edge · Safari' : 'Edge · Chrome') + '에서 앱으로 설치 · 무료';
+    setMeta([os === 'mac' ? 'Chrome · Edge · Safari에서 설치' : 'Edge · Chrome에서 설치']);
   } else {
-    forText.textContent = isIOS ? 'iPhone · iPad로 보고 있어요' : '이 브라우저에서 바로 쓸 수 있어요';
     main.textContent = '웹에서 열기';
     main.href = 'app/';
-    document.getElementById('cta-web').textContent = 'iPhone 설치 방법';
-    document.getElementById('cta-web').href = '#install';
-    factK.textContent = 'iPhone · 웹';
-    factV.textContent = "Safari에서 '홈 화면에 추가' · 무료";
+    if (isIOS) {
+      sub.textContent = '홈 화면에 추가하는 법';
+      sub.href = '#install';
+      setMeta(["Safari에서 '홈 화면에 추가'"]);
+    } else {
+      sub.textContent = '설치 방법 보기';
+      sub.href = '#install';
+      setMeta(['설치 없이 브라우저에서 바로']);
+    }
   }
 
   // APK 크기와 SHA-256 (version.json)
