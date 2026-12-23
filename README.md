@@ -4,7 +4,8 @@
 
 | 주소 | 내용 |
 |---|---|
-| [첫 화면](https://eunyool10.github.io/) | 한 해 뒤의 나에게 첫 버전. 적은 문장은 쓰고 있는 브라우저에만 저장돼요. 로그인해서 쓰는 버전은 [여기](https://eunyool10.github.io/one-year-diary/)에 있어요 |
+| [첫 화면](https://eunyool10.github.io/) | 개발 명세서, 링크 모아보기, GitHub로 가는 첫 화면 |
+| [/diary-first/](https://eunyool10.github.io/diary-first/) | 한 해 뒤의 나에게 첫 버전. 적은 문장은 쓰고 있는 브라우저에만 저장돼요. 로그인해서 쓰는 버전은 [여기](https://eunyool10.github.io/one-year-diary/)에 있어요 |
 | [/changui-lost-found/](https://eunyool10.github.io/changui-lost-found/) | 창의경영고 분실물 센터 설치 페이지와 웹 버전 |
 | [/ai-debate-app/](https://eunyool10.github.io/ai-debate-app/) | 10분 토론 서비스 종료 안내 |
 | [/.well-known/assetlinks.json](https://eunyool10.github.io/.well-known/assetlinks.json) | 안드로이드 앱과 사이트를 같은 사람이 만들었는지 확인하는 파일 |
