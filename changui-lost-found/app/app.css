@@ -381,11 +381,10 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .btn.lm-main { width: 100%; height: 54px; border-radius: 12px; font-size: 16px; font-weight: 700; margin-top: 12px; }
 .lm-or { display: flex; align-items: center; gap: 12px; margin: 22px 0 16px; color: var(--text3); font-size: 13px; }
 .lm-or::before, .lm-or::after { content: ''; flex: 1; height: 1px; background: var(--line); }
-.lm-sns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.lm-sns { display: grid; grid-template-columns: 1fr; gap: 10px; }
 .lm-sns button { position: relative; height: 50px; border-radius: 12px; display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 15px; font-weight: 600; cursor: pointer; }
 .lm-sns svg { width: 20px; height: 20px; }
 .lm-google { background: var(--surface); border: 1px solid var(--input-line); color: var(--text); }
-.lm-kakao { background: #FEE500; border: 0; color: #191919; }
 .lm-sns button:hover { filter: brightness(.97); }
 .lm-sns .recent { position: absolute; top: -9px; right: 8px; margin: 0; font-style: normal; font-size: 10px; padding: 1px 6px; }
 .recent { background: #F05A28; color: #fff; border-radius: 4px; font-weight: 500; }

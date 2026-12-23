@@ -1,8 +1,8 @@
 // 창의경영고 분실물 센터 — 웹 버전 (Android 앱과 같은 서버를 씁니다)
-import { firebaseConfig, kakaoRestKey, authServer } from './config.js';
+import { firebaseConfig, authServer } from './config.js';
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-app.js';
 import {
-  getAuth, onAuthStateChanged, signInAnonymously, signOut, GoogleAuthProvider, linkWithPopup, signInWithCredential, signInWithCustomToken,
+  getAuth, onAuthStateChanged, signInAnonymously, signOut, GoogleAuthProvider, linkWithPopup, signInWithCredential,
   EmailAuthProvider, linkWithCredential, signInWithEmailAndPassword, sendEmailVerification, sendPasswordResetEmail,
   reauthenticateWithCredential, updatePassword, reload, onIdTokenChanged,
 } from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js';
@@ -12,7 +12,7 @@ import {
   writeBatch, serverTimestamp, arrayUnion, arrayRemove, addDoc, increment, runTransaction, Timestamp,
 } from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js';
 
-const VERSION = '2.2.1';
+const VERSION = '2.2.2';
 // 관리자 계정(인증된 이메일)의 해시. 실제 권한은 서버 규칙이 확인하고, 여기서는 관리자 메뉴를 보일지만 정합니다.
 const ADMIN_HASHES = ['45f11a86004acc099565e8f3462b54ead74a417eeaeb31146d917a5d6f2c4be6'];
 const BANNED_TEXT = '운영자가 이 계정의 이용을 제한했어요. 글을 올리거나 채팅할 수 없어요.';
@@ -471,7 +471,7 @@ function showNewWarning() {
     body: `<p>사유: ${esc(w.reason || '운영 정책 위반')}</p><p>같은 일이 되풀이되면 글쓰기와 채팅이 1일이나 7일 동안 막히거나 영구 추방될 수 있어요. 자세한 기준은 '이용 방법' › '운영 정책'에서 볼 수 있어요.</p>`,
   });
 }
-/** 사진 메시지를 보낼 수 있는 계정인지 (Google·카카오·인증을 마친 이메일 계정만) */
+/** 사진 메시지를 보낼 수 있는 계정인지 (Google·인증을 마친 이메일 계정만) */
 async function canSendPhoto() {
   const u = auth.currentUser;
   if (!u || u.isAnonymous) return false;
@@ -1408,7 +1408,7 @@ function chatView(id) {
       const k = await dialog({
         title: '사진은 로그인하면 보낼 수 있어요',
         text: unverified ? "이메일 인증을 마치면 사진을 보낼 수 있어요. 메일함에서 '이메일을 인증하세요' 메일의 링크를 눌러 주세요."
-          : '이상한 사진을 막기 위해 채팅 사진은 Google, 카카오 또는 인증을 마친 이메일 계정만 보낼 수 있어요. 글자 메시지는 그대로 보낼 수 있어요.',
+          : '이상한 사진을 막기 위해 채팅 사진은 Google 또는 인증을 마친 이메일 계정만 보낼 수 있어요. 글자 메시지는 그대로 보낼 수 있어요.',
         actions: unverified ? [['ok', '확인']] : [['cancel', '닫기', 'muted'], ['login', '로그인']],
       });
       if (k === 'login') openLogin('login');
@@ -1571,11 +1571,11 @@ const GUIDE_TABS = [
     ['운영자가 대화를 확인해요', '괴롭힘이나 사기를 막기 위해 운영자가 모든 대화를 볼 수 있어요. 욕설이나 부적절한 말은 운영자가 가리거나 지울 수 있고, 원래 내용은 운영자만 보는 보관함에 남아요.']]],
 ];
 const FAQ = [
-  ['로그인해야 하나요?', "아니요. 처음 열면 익명 계정이 자동으로 만들어져서 바로 쓸 수 있어요. 원하면 아래 '계정'에서 이메일로 가입하거나 Google·카카오로 로그인할 수 있어요."],
+  ['로그인해야 하나요?', "아니요. 처음 열면 익명 계정이 자동으로 만들어져서 바로 쓸 수 있어요. 원하면 아래 '계정'에서 이메일로 가입하거나 Google로 로그인할 수 있어요."],
   ['운영자가 채팅을 볼 수 있나요?', '네. 괴롭힘이나 사기를 막기 위해 운영자는 모든 대화를 읽을 수 있어요. 욕설이나 부적절한 말은 가리거나 지울 수 있고, 대화에 메시지를 보내지는 않아요. 운영자가 가리거나 지운 메시지, 신고된 사진과 글은 운영자만 보는 보관함에 남아요.'],
   ['대화 목록을 한 번에 정리할 수 있나요?', "네. '채팅' 탭 오른쪽 위 '정리'를 누르고 나갈 대화를 고른 뒤 '나가기'를 누르면 돼요. '모두 선택'도 있어요."],
   ['닉네임은 어떻게 바꾸나요?', "아래 '내 정보'에서 바꿀 수 있어요. 실명이나 학번은 쓰지 마세요."],
-  ['브라우저 기록을 지우면 어떻게 되나요?', '가입하지 않았다면 익명 계정과 대화 목록이 사라져요. 이메일·Google·카카오로 로그인해 두면 다시 로그인해서 이어서 쓸 수 있어요.'],
+  ['브라우저 기록을 지우면 어떻게 되나요?', '가입하지 않았다면 익명 계정과 대화 목록이 사라져요. 이메일이나 Google로 로그인해 두면 다시 로그인해서 이어서 쓸 수 있어요.'],
   ['비밀번호를 잊었다면요?', "아래 '계정'을 눌러 로그인 화면의 '비밀번호 찾기'에서 재설정 메일을 받을 수 있어요. 로그인한 뒤에는 '비밀번호 변경'으로 바꿀 수 있어요."],
 ];
 const guideState = { tab: store.get('lf_guide_tab') || 'lost', open: new Set() };
@@ -1603,8 +1603,7 @@ function bindGuide(rerender) {
 const providerOf = (id) => (auth.currentUser?.providerData || []).find((p) => p.providerId === id) || null;
 const accountEmail = () => (providerOf('password') ? auth.currentUser.email : null);
 const googleEmail = () => { const p = providerOf('google.com'); return p ? (p.email || 'Google 계정') : null; };
-const kakaoLinked = () => !!S.uid && store.get('lf_kakao_uid') === S.uid;
-const loggedIn = () => !!(accountEmail() || googleEmail() || kakaoLinked());
+const loggedIn = () => !!(accountEmail() || googleEmail());
 const validEmail = (s) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s) && s.length <= 100;
 function passwordProblem(pw) {
   if (pw.length < 8) return '비밀번호는 8자 이상으로 만들어 주세요.';
@@ -1651,48 +1650,8 @@ async function googleLogin(showError) {
   return false;
 }
 
-// 카카오: 카카오 로그인 페이지로 갔다가 ?code= 를 들고 이 페이지로 돌아옵니다.
-const kakaoRedirectUri = () => location.origin + location.pathname;
-function kakaoLogin(showError) {
-  if (!kakaoRestKey || !authServer) return showError('카카오 로그인은 준비 중이에요. Google이나 이메일로 먼저 이용해 주세요.');
-  const state = Math.random().toString(36).slice(2) + Date.now().toString(36);
-  try { sessionStorage.setItem('lf_kakao_state', state); } catch { /* 무시 */ }
-  location.href = 'https://kauth.kakao.com/oauth/authorize?response_type=code'
-    + '&client_id=' + encodeURIComponent(kakaoRestKey)
-    + '&redirect_uri=' + encodeURIComponent(kakaoRedirectUri())
-    + '&state=' + encodeURIComponent(state);
-}
-async function finishKakaoRedirect() {
-  const q = new URLSearchParams(location.search);
-  const code = q.get('code'), state = q.get('state');
-  if (!code && !q.get('error')) return;
-  let saved = null;
-  try { saved = sessionStorage.getItem('lf_kakao_state'); sessionStorage.removeItem('lf_kakao_state'); } catch { /* 무시 */ }
-  history.replaceState(null, '', location.pathname + location.hash);
-  if (!code || !state || state !== saved) { if (code) toast('카카오 로그인을 다시 해 주세요.'); return; }
-  toast('카카오 계정을 확인하고 있어요. 처음에는 30초쯤 걸릴 수 있어요.');
-  try {
-    await authReady;
-    const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : '';
-    const r = await fetch(authServer + '/auth/kakao', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ code, redirectUri: kakaoRedirectUri(), idToken }),
-    });
-    const j = await r.json();
-    if (!r.ok || !j.customToken) throw new Error('kakao');
-    await signInWithCustomToken(auth, j.customToken);
-    store.set('lf_kakao_uid', auth.currentUser.uid);
-    store.set('lf_last_login', 'kakao');
-    recordConsent('kakao');
-    toast(j.switched ? '카카오로 쓰던 계정으로 바꿨어요.' : '카카오 계정으로 로그인했어요.');
-    refresh();
-  } catch {
-    toast('카카오 로그인을 하지 못했어요. 잠시 뒤 다시 해 주세요.');
-  }
-}
-
 const GOOGLE_G = '<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>';
-const KAKAO_BUBBLE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#191919" d="M12 3.5C6.75 3.5 2.5 6.85 2.5 10.98c0 2.66 1.77 5 4.43 6.32l-.9 3.31c-.08.29.25.52.5.35l3.95-2.62c.49.05.99.08 1.52.08 5.25 0 9.5-3.35 9.5-7.48S17.25 3.5 12 3.5z"/></svg>';
+
 
 const MAIL_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20,4H4C2.9,4 2.01,4.9 2.01,6L2,18c0,1.1 0.9,2 2,2h16c1.1,0 2,-0.9 2,-2V6C22,4.9 21.1,4 20,4zM20,18H4V8l8,5 8,-5V18zM12,11L4,6h16L12,11z"/></svg>';
 const LOCK_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18,8h-1V6c0,-2.76 -2.24,-5 -5,-5S7,3.24 7,6v2H6c-1.1,0 -2,0.9 -2,2v10c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V10C20,8.9 19.1,8 18,8zM9,6c0,-1.66 1.34,-3 3,-3s3,1.34 3,3v2H9V6zM18,20H6V10h12V20zM12,17c1.1,0 2,-0.9 2,-2s-0.9,-2 -2,-2 -2,0.9 -2,2 0.9,2 2,2z"/></svg>';
@@ -1701,7 +1660,7 @@ const EYE_OFF_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12,7
 const CLOSE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19,6.41L17.59,5 12,10.59 6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 12,13.41 17.59,19 19,17.59 13.41,12z"/></svg>';
 
 // ---------- 약관 ----------
-const LEGAL_VERSION = '2026-12-01';
+const LEGAL_VERSION = '2026-12-23';
 const LEGAL = { terms: '이용약관', privacy: '개인정보 처리방침', policy: '운영 정책' };
 const legalCache = {};
 async function legalText(kind) {
@@ -1836,10 +1795,9 @@ function openLogin(startMode, { first = false } = {}) {
       </form>
       ${mode === 'login' ? `<div class="lm-or"><span>또는</span></div>
       <div class="lm-sns">
-        <button type="button" class="lm-google" id="lm-google">${GOOGLE_G}<span>Google</span>${last === 'google' ? '<i class="recent">최근 로그인</i>' : ''}</button>
-        <button type="button" class="lm-kakao" id="lm-kakao">${KAKAO_BUBBLE}<span>카카오</span>${last === 'kakao' ? '<i class="recent">최근 로그인</i>' : ''}</button>
+        <button type="button" class="lm-google" id="lm-google">${GOOGLE_G}<span>Google로 로그인</span>${last === 'google' ? '<i class="recent">최근 로그인</i>' : ''}</button>
       </div>
-      <p class="lm-legal">Google·카카오로 처음 로그인하면 가입돼요. 계속하면 <button type="button" data-doc="terms">이용약관</button>과 <button type="button" data-doc="privacy">개인정보 처리방침</button>에 동의하게 돼요.</p>` : ''}
+      <p class="lm-legal">Google로 처음 로그인하면 가입돼요. 계속하면 <button type="button" data-doc="terms">이용약관</button>과 <button type="button" data-doc="privacy">개인정보 처리방침</button>에 동의하게 돼요.</p>` : ''}
       ${M.bottom ? `<p class="lm-bottom">${esc(M.bottom[0])} <button type="button" data-mode="${M.bottom[2]}">${esc(M.bottom[1])}</button></p>` : ''}
       ${first && mode === 'login' ? '<button type="button" class="lm-skip" id="lm-skip">로그인 없이 시작하기</button>' : ''}
     </div>`;
@@ -1882,8 +1840,6 @@ function openLogin(startMode, { first = false } = {}) {
     }
     const g = card.querySelector('#lm-google');
     if (g) g.onclick = async () => { if (await googleLogin(showError)) close(); };
-    const k = card.querySelector('#lm-kakao');
-    if (k) k.onclick = () => kakaoLogin(showError);
     const firstInput = card.querySelector('input');
     if (firstInput) setTimeout(() => firstInput.focus(), 30);
 
@@ -1957,7 +1913,7 @@ function openLogin(startMode, { first = false } = {}) {
 }
 
 function accountRows(email, google) {
-  if (!email && !google && !kakaoLinked()) return '';
+  if (!email && !google) return '';
   const rows = [];
   if (email && !auth.currentUser.emailVerified) rows.push(['resend', '인증 메일 다시 보내기'], ['check', '인증 확인']);
   if (email) rows.push(['pw', '비밀번호 변경']);
@@ -1977,7 +1933,7 @@ async function accountAction(k) {
   } else if (k === 'pw') openLogin('password');
   else if (k === 'out') {
     const ok = await dialog({ title: '로그아웃할까요?', text: '로그아웃하면 새 익명 계정으로 바뀌어요. 다시 같은 계정으로 로그인하면 지금 글과 대화가 돌아와요.', actions: [['cancel', '취소', 'muted'], ['ok', '로그아웃', 'danger']] });
-    if (ok === 'ok') { store.set('lf_kakao_uid', ''); await signOut(auth); toast('로그아웃했어요.'); }
+    if (ok === 'ok') { await signOut(auth); toast('로그아웃했어요.'); }
   }
 }
 
@@ -1992,8 +1948,8 @@ function meView() {
       ? { value: verified ? email : `${email} · 인증 필요`, color: verified ? 'var(--text2)' : 'var(--danger)',
         note: verified ? '이메일 계정으로 로그인되어 있어요. 다른 휴대폰이나 앱에서 같은 이메일로 로그인하면 글과 대화를 이어서 볼 수 있어요. 다른 사람에게는 이메일이 아니라 닉네임만 보여요.'
           : "메일함에서 '이메일을 인증하세요' 메일의 링크를 눌러 인증을 마쳐 주세요. 인증해야 다른 기기에서 이 계정으로 로그인할 수 있어요. 메일이 없으면 스팸함도 확인해 주세요." }
-      : (google || kakaoLinked()) ? { value: google || '카카오 계정', color: 'var(--text2)', note: (google ? 'Google' : '카카오') + ' 계정으로 로그인되어 있어요. 다른 휴대폰이나 앱에서 같은 계정으로 로그인하면 글과 대화를 이어서 볼 수 있어요. 다른 사람에게는 이메일이 아니라 닉네임만 보여요.' }
-        : { value: '로그인·회원가입', color: 'var(--accent)', note: '로그인 없이 익명 계정으로 쓰고 있어요. 이메일로 가입하거나 Google·카카오로 로그인해 두면 브라우저 기록을 지우거나 다른 기기·앱에서도 지금 글과 대화를 이어서 볼 수 있어요. 가입은 선택이에요.' };
+      : google ? { value: google, color: 'var(--text2)', note: 'Google 계정으로 로그인되어 있어요. 다른 휴대폰이나 앱에서 같은 계정으로 로그인하면 글과 대화를 이어서 볼 수 있어요. 다른 사람에게는 이메일이 아니라 닉네임만 보여요.' }
+        : { value: '로그인·회원가입', color: 'var(--accent)', note: '로그인 없이 익명 계정으로 쓰고 있어요. 이메일로 가입하거나 Google로 로그인해 두면 브라우저 기록을 지우거나 다른 기기·앱에서도 지금 글과 대화를 이어서 볼 수 있어요. 가입은 선택이에요.' };
     // 최근 30일 안에 받은 경고 (제한 중이면 제한 안내만)
     const warn = S.warns.filter((w) => Date.now() - Number(w.at) < 30 * DAY_MS).pop();
     const note = bannedNow()
@@ -2117,7 +2073,6 @@ async function deleteMyAccount() {
   toast('삭제하는 중이에요. 처음에는 30초쯤 걸릴 수 있어요.');
   try {
     await callServer('/account/delete', {});
-    store.set('lf_kakao_uid', '');
     store.set('lf_last_login', '');
     await signOut(auth).catch(() => {});
     toast('계정을 삭제했어요.');
@@ -3261,7 +3216,6 @@ window.addEventListener('appinstalled', () => { $('#banner').innerHTML = ''; toa
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('../sw.js', { scope: '../' }).catch(() => {});
 
 route();
-finishKakaoRedirect();
 authReady.then(() => {
   if (firstVisit && !loggedIn() && !document.querySelector('.login-bg')) openLogin('login', { first: true });
 });
